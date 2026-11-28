@@ -14,6 +14,8 @@ import { Role } from '../src/constants/role.ts'
 import * as markdownFile from '../src/utils/markdown-file.ts'
 import * as privateCache from '../src/utils/private-cache.ts'
 import * as sessionExit from '../src/utils/session-exit.ts'
+import * as httpError from '../src/utils/http-error.ts'
+import { isAxiosError } from 'axios'
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>')
 for (const key of [
@@ -97,6 +99,7 @@ function mount(relative, props, dependencies = {}) {
 
 test('the rendered writer keeps its textarea selection and undo history after TS extraction', async () => {
   const route = vue.reactive({ params: { id: '7' }, query: {} })
+  let assistant
   const h = mount(
     '../src/views/home/article/write/ArticleWriter.vue',
     {},
@@ -116,6 +119,16 @@ test('the rendered writer keeps its textarea selection and undo history after TS
       '@/components/article/ArticlePreview.vue': { render: () => null },
       '@/components/media/MediaLibrary.vue': { render: () => null },
       './components/ArticleRevisionPanel.vue': { render: () => null },
+      './components/WritingAssistantDialog.vue': {
+        props: ['assistant'],
+        setup(props) {
+          assistant = props.assistant
+          return () => null
+        },
+      },
+      '@/api/writing-assistant': {},
+      '@/utils/http-error': httpError,
+      axios: { isAxiosError },
       '@/api/article-workspace': {
         getWritingBackupApi: async () => ({ data: { revision: 0, draft: null, updatedAt: null } }),
         saveWritingBackupApi: async (_key, revision, draft) => ({
@@ -163,6 +176,14 @@ test('the rendered writer keeps its textarea selection and undo history after TS
     const textarea = h.container.querySelector('textarea')
     assert.equal(textarea.value, '原始正文')
     textarea.setSelectionRange(0, 2)
+    const assistantButton = [...h.container.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'AI 写作助手',
+    )
+    assistantButton.click()
+    assert.equal(assistant.visible.value, true)
+    assistant.task.value = 'POLISH'
+    assert.equal(assistant.taskHint.value, '')
+    assistant.close()
     h.container.querySelector('[title="加粗"]').click()
     await settle()
     assert.equal(textarea.value, '**原始**正文')

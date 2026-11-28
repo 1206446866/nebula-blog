@@ -12,10 +12,13 @@ import ArticlePreview from '@/components/article/ArticlePreview.vue'
 import { formatDateTime } from '@/utils/date'
 import MediaLibrary from '@/components/media/MediaLibrary.vue'
 import ArticleRevisionPanel from './components/ArticleRevisionPanel.vue'
+import WritingAssistantDialog from './components/WritingAssistantDialog.vue'
 
 import { useArticleWriter } from './logic/useArticleWriter'
 
 const {
+  writingAssistant,
+  writingAssistantReady,
   backup,
   restoreVersion,
   transfer,
@@ -435,6 +438,14 @@ const {
                 >
                   链接
                 </button>
+                <button
+                  type="button"
+                  :disabled="!writingAssistantReady"
+                  @mousedown.prevent
+                  @click="writingAssistant.open"
+                >
+                  AI 写作助手
+                </button>
               </div>
               <label class="sr-only" for="article-content">文章正文</label>
               <textarea
@@ -509,6 +520,7 @@ const {
     >
       <MediaLibrary v-if="mediaOpen" picking @select="selectMedia" @busy="libraryBusy = $event" />
     </el-dialog>
+    <WritingAssistantDialog :assistant="writingAssistant" />
   </div>
 </template>
 

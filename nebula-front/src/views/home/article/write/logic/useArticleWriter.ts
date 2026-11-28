@@ -21,6 +21,7 @@ import { useWriterImages } from './useWriterImages'
 import { useWritingBackup } from './useWritingBackup'
 import type { WritingDraft } from '@/api/article-workspace'
 import { useMarkdownTransfer } from './useMarkdownTransfer'
+import { useWritingAssistant } from './useWritingAssistant'
 
 /** 协调文章加载、草稿保存、发布计划和离页保护。 */
 export function useArticleWriter() {
@@ -259,10 +260,36 @@ export function useArticleWriter() {
     },
   })
 
+  const writingAssistantReady = computed(
+    () =>
+      !runtime.disposed &&
+      editorContext.isSessionCurrent() &&
+      canEdit.value &&
+      !loading.value &&
+      !loadError.value &&
+      !saving.value &&
+      !uploadingImages.value &&
+      !libraryBusy.value &&
+      !mediaOpen.value &&
+      !transfer.transferring.value &&
+      !backup.recovery.value,
+  )
+  const writingAssistant = useWritingAssistant({
+    form,
+    id,
+    textarea,
+    available: () => writingAssistantReady.value && editorContext.isSessionCurrent(),
+    canReadTags: () => auth.hasPermission('tag:list'),
+    tags,
+    applyEdit,
+  })
+  watch(() => auth.getToken(), writingAssistant.close)
+
   async function loadArticle() {
     const requestedId = positiveId(route.params.id) ? Number(route.params.id) : undefined
     if (requestedId && requestedId === id.value && !loadError.value) return
     const run = ++runtime.generation
+    writingAssistant.close()
     publicationController?.abort()
     resetImageUpload()
     controller?.abort()
@@ -574,12 +601,15 @@ export function useArticleWriter() {
     if (publicationTimer) clearInterval(publicationTimer)
     publicationController?.abort()
     disposeImages()
+    writingAssistant.close()
     runtime.disposed = true
     runtime.generation++
     controller?.abort()
     window.removeEventListener('beforeunload', beforeUnload)
   })
   return {
+    writingAssistant,
+    writingAssistantReady,
     backup,
     restoreVersion,
     transfer,
