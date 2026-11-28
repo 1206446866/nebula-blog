@@ -67,7 +67,10 @@ public enum ArticleErrorCode implements ErrorCode {
     ARTICLE_SERIES_LIMIT(40031, "每个账号最多创建100个系列"),
     ARTICLE_READING_LIMIT(40032, "书架已满，请先整理收藏或稍后读"),
     ARTICLE_EXPORT_LIMIT(40033, "打包最多支持20万字、50张本地图片和40MiB图片总量"),
-    ARTICLE_EXPORT_IMAGE_MISSING(40034, "部分本地图片已不存在或无法读取，可先导出Markdown正文");
+    ARTICLE_EXPORT_IMAGE_MISSING(40034, "部分本地图片已不存在或无法读取，可先导出Markdown正文"),
+    WRITING_TOPIC_REQUIRED(40035, "请先填写标题或正文"),
+    WRITING_BODY_REQUIRED(40036, "请先填写正文"),
+    WRITING_SELECTION_REQUIRED(40037, "请先选中要修改的正文");
 
 
     private final Integer code;
@@ -82,6 +85,7 @@ public enum ArticleErrorCode implements ErrorCode {
             case ARTICLE_LIKE_FAILED, ARTICLE_EDIT_CONFLICT -> 409;
             case ARTICLE_WORKSPACE_INVALID, ARTICLE_WORKSPACE_LIMIT, ARTICLE_SERIES_INVALID, ARTICLE_SERIES_LIMIT, ARTICLE_READING_LIMIT, ARTICLE_EXPORT_LIMIT, ARTICLE_EXPORT_IMAGE_MISSING -> 400;
             case ARTICLE_STATUS_INVALID, SCHEDULE_TIME_INVALID, SCHEDULE_DRAFT_REQUIRED, SCHEDULE_CONTENT_INVALID -> 400;
+            case WRITING_TOPIC_REQUIRED, WRITING_BODY_REQUIRED, WRITING_SELECTION_REQUIRED -> 400;
             default -> 500;
         };
     }

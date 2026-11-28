@@ -8,7 +8,11 @@ import com.nebula.auth.security.*;
 import com.nebula.auth.service.*;
 import com.nebula.auth.util.JwtUtil;
 import com.nebula.article.controller.ArticleController;
+import com.nebula.article.controller.WritingAssistantController;
 import com.nebula.article.service.ArticleService;
+import com.nebula.article.service.impl.MockWritingModel;
+import com.nebula.article.service.impl.WritingAssistantProperties;
+import com.nebula.article.service.impl.WritingAssistantServiceImpl;
 import com.nebula.api.controller.ApiController;
 import com.nebula.api.controller.GlobalSearchController;
 import com.nebula.api.service.GlobalSearchService;
@@ -191,6 +195,45 @@ class RequestProtectionSecurityTest {
                 .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Origin","http://localhost:5173"));
     }
 
+    @Test void writingAssistantRequiresArticlePermissionsAndUsesDedicatedBudget() throws Exception {
+        String path = "/article-writing-assistant";
+        String body = """
+                {"task":"TITLE","text":"写作助手验收。"}
+                """;
+        String existing = """
+                {"articleId":72,"task":"TITLE","text":"写作助手验收。"}
+                """;
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.provider").value("mock")).andExpect(jsonPath("$.data.text").value("写作助手验收｜实践笔记"));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(existing))
+                .andExpect(status().isForbidden());
+        var articles = context.getBean(ArticleService.class);
+        verifyNoInteractions(articles);
+        when(context.getBean(PermissionService.class).getPermissionsByUserId(42L)).thenReturn(List.of("article:update"));
+        when(articles.getArticleForEdit(72L)).thenThrow(new BusinessException(com.nebula.common.exception.code.ArticleErrorCode.ARTICLE_ACCESS_DENIED));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(existing))
+                .andExpect(status().isForbidden());
+        verify(articles).getArticleForEdit(72L);
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        when(resources.enter(eq(ResourceGuard.Work.WRITING_ASSISTANT), anyString(), eq(42L)))
+                .thenThrow(new ResourceLimitException(429, 6, "调用过于频繁"));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(existing))
+                .andExpect(status().isTooManyRequests()).andExpect(header().string("Retry-After", "6"));
+    }
+
+    @Test void writingAssistantRejectsMissingSelectionAndOversizedMaterial() throws Exception {
+        String path = "/article-writing-assistant";
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json")
+                        .content("{\"task\":\"POLISH\",\"title\":\"草稿\",\"text\":\"  \"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("请先选中要修改的正文"));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json")
+                        .content("{\"task\":\"SUMMARY\",\"text\":\"" + "字".repeat(6001) + "\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
     @Test void databaseFailureDuringAuthenticationIsRetryableAndDoesNotLeaveAnIdentity() throws Exception {
         when(users.selectOneByCondition(any())).thenThrow(new org.springframework.jdbc.CannotGetJdbcConnectionException("内部连接地址"));
         mvc.perform(get("/articles").header("Authorization", "Bearer " + token))
@@ -209,7 +252,8 @@ class RequestProtectionSecurityTest {
     @Configuration(proxyBeanMethods=false)
     @EnableWebMvc @EnableWebSecurity
     @Import({SecurityConfig.class, CorsConfig.class, AuthController.class, ArticleController.class, ApiController.class, GlobalSearchController.class,
-            GlobalExceptionHandler.class})
+            GlobalExceptionHandler.class, WritingAssistantController.class, WritingAssistantServiceImpl.class,
+            MockWritingModel.class, WritingAssistantProperties.class})
     static class Config {
         @Bean ObjectMapper json() { return new ObjectMapper(); }
         @Bean com.nebula.common.util.SecurityUtils securityUtils() { return new com.nebula.common.util.SecurityUtils(); }

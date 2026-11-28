@@ -24,6 +24,7 @@ public class ResourceLimitProperties {
     @Valid private Rate read = new Rate(240, 600, 16, 8, 16);
     @Valid private Rate write = new Rate(60, 180, 8, 2, 4);
     @Valid private Rate export = new Rate(4, 12, 2, 1, 2);
+    @Valid private Rate writingAssistant = new Rate(12, 36, 2, 1, 2);
 
     @Data
     public static class Rate {

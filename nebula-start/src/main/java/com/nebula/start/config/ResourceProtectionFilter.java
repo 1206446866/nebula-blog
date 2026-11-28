@@ -24,6 +24,7 @@ public class ResourceProtectionFilter extends OncePerRequestFilter {
     private static final PathPattern PUBLIC_FILE = pattern("/upload/{*path}");
     private static final PathPattern ARTICLE_EXPORT = pattern("/articles/{id}/export");
     private static final PathPattern WRITING_EXPORT = pattern("/article-export");
+    private static final PathPattern WRITING_ASSISTANT = pattern("/article-writing-assistant");
     private final ResourceGuard guard;
     private final ClientIpResolver ips;
     private final ObjectMapper json;
@@ -54,6 +55,7 @@ public class ResourceProtectionFilter extends OncePerRequestFilter {
     }
     /** 对实际路由分类，匿名私有接口仍由后续认证链返回401。 */
     private ResourceGuard.Work work(String method, PathContainer path) {
+        if (method.equals("POST") && WRITING_ASSISTANT.matches(path)) return ResourceGuard.Work.WRITING_ASSISTANT;
         if ((method.equals("GET") || method.equals("HEAD")) && ARTICLE_EXPORT.matches(path)
                 || method.equals("POST") && WRITING_EXPORT.matches(path)) return ResourceGuard.Work.EXPORT;
         if (method.equals("POST") && (ARTICLE_UPLOAD.matches(path) || AVATAR_UPLOAD.matches(path))) return ResourceGuard.Work.UPLOAD;
