@@ -119,6 +119,12 @@ const staticRoutes: RouteRecordRaw[] = [
         meta: { title: '我的书架', permission: 'article:list' },
       },
       {
+        path: 'notifications',
+        name: 'CommentNotifications',
+        component: () => import('@/views/home/notifications/index.vue'),
+        meta: { title: '站内通知' },
+      },
+      {
         path: 'series',
         name: 'ArticleSeries',
         component: () => import('@/views/home/series/index.vue'),

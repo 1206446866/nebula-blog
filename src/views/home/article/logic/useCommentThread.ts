@@ -3,6 +3,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { EmitFn } from 'vue'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { Role } from '@/constants/role'
 
 /** 管理评论回复与删除的状态与交互。 */
 export function useCommentThread(
@@ -81,7 +82,9 @@ export function useCommentThread(
     const token = auth.getToken()
     if (!token || deleting.value || submitting.value) return
     const confirmed = await ElMessageBox.confirm(
-      '这条评论及其下的所有回复将一起删除，确定继续吗？',
+      auth.hasRole(Role.ADMIN)
+        ? '这条评论及其下的所有回复将一起删除，确定继续吗？'
+        : '确定删除这条评论？已有回复会保留。',
       '删除评论',
       { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '保留' },
     ).then(
