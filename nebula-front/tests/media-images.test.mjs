@@ -100,6 +100,18 @@ test('游客文章通过公开接口读取图片，登录后释放旧的对象�
     h.dispose()
   }
 })
+test('登录后的公开图片地址仍通过公开接口读取', async () => {
+  const h = await harness()
+  try {
+    h.html.value = '<img alt="星光" data-media-path="upload/public-image/27">'
+    await settle()
+    assert.equal(h.calls.at(-1).path, 'upload/public-image/27')
+    assert.equal(h.calls.at(-1).private, false)
+    assert.equal(h.host.querySelector('img').getAttribute('src'), 'blob:media-1')
+  } finally {
+    h.dispose()
+  }
+})
 test('typing reuses the loaded image and removing it releases the object URL', async () => {
   const h = await harness()
   try {

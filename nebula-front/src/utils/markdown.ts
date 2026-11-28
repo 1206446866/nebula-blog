@@ -21,7 +21,7 @@ const renderImage = markdown.renderer.rules.image
 markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
   const token = tokens[index]
   const path = mediaPath(token?.attrGet('src') || '')
-  if (path?.startsWith('upload/article/')) {
+  if (path && !path.startsWith('upload/avatar/')) {
     if (token?.attrs) token.attrs = token.attrs.filter(([name]) => name !== 'src')
     token?.attrSet('data-media-path', path)
   }

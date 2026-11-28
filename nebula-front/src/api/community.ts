@@ -14,7 +14,6 @@ export interface FollowSummary extends Relationship {
 }
 export interface CommunityUser extends Relationship {
   id: number
-  nid: string
   username: string
   avatar: string | null
 }

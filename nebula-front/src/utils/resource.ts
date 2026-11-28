@@ -3,7 +3,7 @@ const localImage =
 
 export function mediaPath(value: string): string | undefined {
   const path = value.replace(/^\/(?:api\/)?/, '')
-  return localImage.test(path) ? path : undefined
+  return localImage.test(path) || /^upload\/public-image\/[1-9]\d*$/.test(path) ? path : undefined
 }
 
 export function avatarUrl(value?: string | null): string {

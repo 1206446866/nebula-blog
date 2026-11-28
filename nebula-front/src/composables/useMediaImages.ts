@@ -44,9 +44,9 @@ export function useMediaImages(root: Ref<HTMLElement | null>, html: Ref<string>,
         }
       }
       if (!token && !allowGuest) return
-      const loadImage = token ? mediaImageApi : publicMediaImageApi
       await Promise.allSettled(
         Array.from(groups, async ([path, images]) => {
+          const loadImage = !token || path.startsWith('upload/public-image/') ? publicMediaImageApi : mediaImageApi
           let entry = cache.get(path)
           if (!entry) {
             const controller = new AbortController()
