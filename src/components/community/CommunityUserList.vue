@@ -103,8 +103,7 @@ onBeforeUnmount(() => {
               user.username?.charAt(0) || 'U'
             }}</el-avatar>
             <div class="user-info">
-              <strong>{{ user.username }}</strong
-              ><span>@{{ user.nid }}</span>
+              <strong>{{ user.username }}</strong>
               <small v-if="user.followedBy && !user.self">{{
                 user.following ? '互相关注' : '关注了你'
               }}</small>
@@ -128,7 +127,7 @@ onBeforeUnmount(() => {
         <p>
           {{
             mode === 'discover'
-              ? '试试其他昵称或 NID。'
+              ? '试试其他昵称。'
               : '从一篇文章、一次交流开始，认识更多伙伴。'
           }}
         </p>

@@ -34,6 +34,12 @@ test('local article images require authenticated loading and keep tokens out of 
   assert.equal(image.alt, '配图')
 })
 
+test('公开图片编号也交由文章图片加载队列处理', () => {
+  const image = rendered('![配图](/upload/public-image/27)').querySelector('img')
+  assert.equal(image.getAttribute('data-media-path'), 'upload/public-image/27')
+  assert.equal(image.getAttribute('src'), null)
+})
+
 function assertSafe(root) {
   assert.equal(
     root.querySelector(

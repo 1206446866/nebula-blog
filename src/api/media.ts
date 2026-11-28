@@ -74,10 +74,11 @@ export const mediaImageApi = (path: string, signal: AbortSignal) =>
     signal,
   )
 
-/** 游客图片仍由公开资源接口核验文章引用，编辑预览使用认证接口。 */
-export const publicMediaImageApi = (path: string, signal: AbortSignal) =>
-  queue(() => {
-    if (useAuthStore().getToken()) throw new CanceledError('登录状态已变化')
+/** 公开图片接口核验当前文章引用，并在排队期间保护会话切换。 */
+export const publicMediaImageApi = (path: string, signal: AbortSignal) => {
+  const session = useAuthStore().getToken()
+  return queue(() => {
+    if (session !== useAuthStore().getToken()) throw new CanceledError('登录状态已变化')
     return request.get<Blob>(`/${path}`, {
       responseType: 'blob',
       signal,
@@ -85,3 +86,4 @@ export const publicMediaImageApi = (path: string, signal: AbortSignal) =>
       publicRead: true,
     })
   }, signal)
+}

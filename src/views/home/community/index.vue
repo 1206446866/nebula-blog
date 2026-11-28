@@ -40,8 +40,8 @@ const { userId, mode, search, keyword, tabs } = useCommunityPage()
           <input
             v-model="search"
             maxlength="50"
-            aria-label="搜索昵称或NID"
-            placeholder="搜索昵称或 NID"
+            aria-label="搜索昵称"
+            placeholder="搜索昵称"
             type="search"
           />
           <button type="submit">搜索</button>

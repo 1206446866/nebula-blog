@@ -87,5 +87,5 @@ export const cancelSelfAccountApi = (data: CancelAccountDTO) => {
 }
 
 export function getUserById(userId: number, signal?: AbortSignal) {
-  return request.get<Result<PublicUserVO | UserVO | null>>(`/users/${userId}`, { signal, publicRead: true })
+  return request.get<Result<PublicUserVO | null>>(`/users/${userId}`, { signal, publicRead: true })
 }
