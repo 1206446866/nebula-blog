@@ -4,6 +4,7 @@ import cn.hutool.core.bean.BeanUtil;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.core.row.Db;
+import com.nebula.article.entity.Article;
 import com.nebula.article.mapper.ArticleMapper;
 import com.nebula.article.service.ArticleReadAccess;
 import com.nebula.comment.dto.ReleaseCommentDto;
@@ -12,6 +13,7 @@ import com.nebula.comment.mapper.CommentLikeMapper;
 import com.nebula.comment.mapper.CommentMapper;
 import com.nebula.comment.vo.CommentVO;
 import com.nebula.common.exception.BusinessException;
+import com.nebula.common.constant.ArticleStatus;
 import com.nebula.common.util.PageLimits;
 import com.nebula.common.util.SecurityUtils;
 import com.nebula.user.vo.PublicUserVO;
@@ -30,7 +32,7 @@ import static com.nebula.user.entity.table.UserTableDef.USER;
 import static com.nebula.common.exception.code.ArticleErrorCode.ARTICLE_NOT_FOUND;
 import static com.nebula.common.exception.code.CommentErrorCode.*;
 
-/** Existing parent_id stores the actual reply target; descendants are paginated separately. */
+/** 维护实际回复对象，按讨论主题分页读取回复。 */
 @Service
 @RequiredArgsConstructor
 public class CommentThreadService {
@@ -38,6 +40,7 @@ public class CommentThreadService {
     private final CommentLikeMapper likes;
     private final ArticleMapper articles;
     private final ArticleReadAccess readAccess;
+    private final CommentNotificationService notifications;
 
     // UNION DISTINCT also stops malformed historical cycles without duplicating replies.
     private static final String THREAD = "WITH RECURSIVE thread AS ("
@@ -72,7 +75,7 @@ public class CommentThreadService {
         result.getRecords().forEach(comment -> {
             comment.setRootId(comment.getId()).setReplyCount(totals.getOrDefault(comment.getId(), 0L))
                     .setLiked(liked.contains(comment.getId()));
-            if (viewer == null) usePublicAvatar(comment);
+            usePublicAvatar(comment);
         });
         return result;
     }
@@ -102,13 +105,13 @@ public class CommentThreadService {
                 rootId, root.getArticleId(), viewerId, rootId, size, (long) (page - 1) * size);
         result.setRecords(rows.stream().map(row -> {
             var reply = BeanUtil.toBean(row, CommentVO.class).setRootId(rootId).setReplyCount(0L);
-            if (viewer == null) usePublicAvatar(reply);
+            usePublicAvatar(reply);
             return reply;
         }).toList());
         return result;
     }
 
-    /** 游客使用按用户编号读取的头像链接，避免响应携带历史上传目录。 */
+    /** 讨论区使用公开头像链接，避免响应携带历史上传目录。 */
     private void usePublicAvatar(CommentVO comment) {
         comment.setAvatar(PublicUserVO.avatarUrl(comment.getUserId(), comment.getAvatar()));
     }
@@ -119,12 +122,17 @@ public class CommentThreadService {
         if (dto == null || dto.getArticleId() == null || dto.getArticleId() < 1 || dto.getContent() == null
                 || dto.getContent().isBlank() || dto.getContent().length() > 2000
                 || (dto.getParentId() != null && dto.getParentId() < 0)) throw new BusinessException(COMMENT_INPUT_INVALID);
-        lockReadableArticle(dto.getArticleId());
+        Article article = lockReadableArticle(dto.getArticleId());
         long parentId = dto.getParentId() == null ? 0L : dto.getParentId();
-        if (parentId != 0) validateParentChain(parentId, dto.getArticleId());
-        if (comments.insertSelective(Comment.create().setArticleId(dto.getArticleId()).setUserId(SecurityUtils.getUserId())
-                .setParentId(parentId).setContent(dto.getContent().strip()).setStatus(0).setLikeCount(0L)) != 1) {
+        Long recipient = parentId == 0 ? article.getUserId() : validateParentChain(parentId, dto.getArticleId());
+        Long actor = SecurityUtils.getUserId();
+        Comment entry = Comment.create().setArticleId(dto.getArticleId()).setUserId(actor)
+                .setParentId(parentId).setContent(dto.getContent().strip()).setStatus(0).setLikeCount(0L);
+        if (comments.insertSelective(entry) != 1) {
             throw new BusinessException(COMMENT_CREATE_FAILED);
+        }
+        if (ArticleStatus.PUBLISHED.getCode().equals(article.getStatus())) {
+            notifications.add(recipient, actor, entry.getId(), parentId != 0);
         }
         return true;
     }
@@ -136,11 +144,13 @@ public class CommentThreadService {
         lockReadableArticle(initial.getArticleId());
         Comment target = comments.selectOneByQuery(QueryWrapper.create().where(COMMENT.ID.eq(id)).forUpdate());
         if (target == null) throw new BusinessException(COMMENT_NOT_FOUND);
-        if (!SecurityUtils.isAdmin() && !Objects.equals(target.getUserId(), SecurityUtils.getUserId())) {
-            throw new BusinessException(COMMENT_ACCESS_DENIED);
+        if (!SecurityUtils.isAdmin()) {
+            if (!Objects.equals(target.getUserId(), SecurityUtils.getUserId())) {
+                throw new BusinessException(COMMENT_ACCESS_DENIED);
+            }
+            return deleteOwnComment(target);
         }
-        // Current locking reads include a reply committed while we were waiting for the article.
-        // Keep this traversal on the same entity mapper/transaction as the eventual writes.
+        // 等待文章锁期间提交的回复同样必须纳入管理员删除范围。
         Set<Long> ids = new LinkedHashSet<>();
         ids.add(id);
         List<Long> frontier = List.of(id);
@@ -150,21 +160,35 @@ public class CommentThreadService {
             frontier = children.stream().map(Comment::getId).filter(ids::add).toList();
         }
         likes.deleteByCondition(COMMENT_LIKE.COMMENT_ID.in(ids));
+        notifications.removeForComments(ids);
         int affected = comments.deleteByQuery(QueryWrapper.create().where(COMMENT.ID.in(ids)));
         if (affected != ids.size()) throw new BusinessException(COMMENT_DELETE_FAILED);
         return true;
     }
 
-    /** 锁定并检查回复父链，拒绝跨文章、循环、缺失目标和超过64层的回复。 */
-    private void validateParentChain(Long parentId, Long articleId) {
+    /** 仅删除本人评论，把直接回复接到上一级，保留其余楼层和点赞。 */
+    private Boolean deleteOwnComment(Comment target) {
+        long parentId = target.getParentId() == null ? 0L : target.getParentId();
+        Db.updateBySql("UPDATE comment SET parent_id=? WHERE article_id=? AND parent_id=? AND status=0",
+                parentId, target.getArticleId(), target.getId());
+        likes.deleteByCondition(COMMENT_LIKE.COMMENT_ID.eq(target.getId()));
+        notifications.removeForComments(List.of(target.getId()));
+        if (comments.deleteById(target.getId()) != 1) throw new BusinessException(COMMENT_DELETE_FAILED);
+        return true;
+    }
+
+    /** 锁定并检查回复父链，返回直接回复对象的用户编号。 */
+    private Long validateParentChain(Long parentId, Long articleId) {
         Set<Long> visited = new HashSet<>();
         Long next = parentId;
+        Long recipient = null;
         for (int depth = 0; depth < 64; depth++) {
             if (!visited.add(next)) throw new BusinessException(COMMENT_REPLY_INVALID);
             Comment parent = comments.selectOneByQuery(QueryWrapper.create().where(COMMENT.ID.eq(next)).forUpdate());
             if (parent == null) throw new BusinessException(COMMENT_NOT_FOUND);
             if (!Objects.equals(parent.getArticleId(), articleId)) throw new BusinessException(COMMENT_REPLY_INVALID);
-            if (parent.getParentId() == null || parent.getParentId() == 0) return;
+            if (depth == 0) recipient = parent.getUserId();
+            if (parent.getParentId() == null || parent.getParentId() == 0) return recipient;
             next = parent.getParentId();
         }
         throw new BusinessException(COMMENT_REPLY_TOO_DEEP);
@@ -190,9 +214,11 @@ public class CommentThreadService {
     }
 
     /** 锁定当前可读文章，使评论写入与文章撤回、删除按顺序执行。 */
-    private void lockReadableArticle(Long id) {
-        if (articles.selectOneByQuery(QueryWrapper.create().where(ARTICLE.ID.eq(id))
-                .and(readAccess.readableCondition()).forUpdate()) == null) throw new BusinessException(ARTICLE_NOT_FOUND);
+    private Article lockReadableArticle(Long id) {
+        var article = articles.selectOneByQuery(QueryWrapper.create().where(ARTICLE.ID.eq(id))
+                .and(readAccess.readableCondition()).forUpdate());
+        if (article == null) throw new BusinessException(ARTICLE_NOT_FOUND);
+        return article;
     }
 
     /** 校验当前登录身份与对应评论权限，防止直接调用服务绕过接口鉴权。 */

@@ -19,6 +19,7 @@ import com.nebula.comment.service.CommentThreadService;
 import com.nebula.common.exception.BusinessException;
 import com.nebula.common.exception.code.CommentErrorCode;
 import com.nebula.common.util.SecurityUtils;
+import com.nebula.user.vo.PublicUserVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -81,7 +82,10 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
                 .and(COMMENT.CONTENT.like(content, StringUtil::hasText))
                 .and(COMMENT.ARTICLE_ID.in(articleReadAccess.readableArticleIds()))
                 .orderBy(COMMENT.CREATE_TIME.desc(), COMMENT.ID.desc());
-        return getMapper().paginateAs(page, size, queryWrapper, CommentVO.class);
+        var result = getMapper().paginateAs(page, size, queryWrapper, CommentVO.class);
+        result.getRecords().forEach(comment ->
+                comment.setAvatar(PublicUserVO.avatarUrl(comment.getUserId(), comment.getAvatar())));
+        return result;
     }
 
     @Override

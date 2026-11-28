@@ -63,7 +63,7 @@ public class CommentController {
     }
 
     @Operation(summary = "删除评论",
-            description = "需comment:delete权限，限评论本人或有权管理的管理员操作。")
+            description = "需comment:delete权限。普通用户只删除本人评论，已有回复保留；管理员删除整条评论分支。")
     @PreAuthorize("hasAuthority('comment:delete')")
     @DeleteMapping("/delete/{id}")
     public Result<Boolean> deleteComment(@Parameter(description = "评论编号") @PathVariable @Min(1) Long id) {

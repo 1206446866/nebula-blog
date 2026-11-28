@@ -547,18 +547,64 @@ class AdminManagementIntegrityIntegrationTest extends JwtIntegrationTestSupport 
         request(root, get("/comments/" + parent.getId() + "/replies").param("currentPage", "0"), 400);
     }
 
-    @Test void deletingAReplyRemovesOnlyItsBranchAndItsLikes() throws Exception {
+    @Test void deletingOwnReplyKeepsOtherRepliesAndTheirLikes() throws Exception {
         var article = article(1); var other = user("branch_author", 3L); var parent = threadComment(article, root, 0L, " root");
         var branch = threadComment(article, other, parent.getId(), " branch");
         var nested = threadComment(article, root, branch.getId(), " nested");
         var sibling = threadComment(article, root, parent.getId(), " sibling");
+        request(root, body(put("/comments/like"), Map.of("commentId", branch.getId())), 200);
         request(root, body(put("/comments/like"), Map.of("commentId", nested.getId())), 200);
         request(other, delete("/comments/delete/" + branch.getId()), 200);
-        assertEquals(2, Db.selectOneBySql("SELECT COUNT(*) AS total FROM comment WHERE id IN (?,?) AND status=1", branch.getId(), nested.getId()).getInt("total"));
-        assertTrue(Db.selectListBySql("SELECT id FROM comment_like WHERE comment_id=?", nested.getId()).isEmpty());
+        assertNull(comments.selectOneById(branch.getId()));
+        assertTrue(Db.selectListBySql("SELECT id FROM comment_like WHERE comment_id=?", branch.getId()).isEmpty());
+        assertEquals(1, Db.selectListBySql("SELECT id FROM comment_like WHERE comment_id=?", nested.getId()).size());
+        assertEquals(parent.getId(), comments.selectOneById(nested.getId()).getParentId());
         var replies = data(request(root, get("/comments/" + parent.getId() + "/replies"), 200));
-        assertEquals(1, replies.path("totalRow").asLong()); assertEquals(sibling.getId(), replies.path("records").get(0).path("id").asLong());
+        assertEquals(2, replies.path("totalRow").asLong());
+        assertNotNull(comments.selectOneById(sibling.getId()));
         assertNotNull(comments.selectOneById(parent.getId()));
+    }
+
+    @Test void deletingOwnRootPromotesRepliesWithoutBreakingNestedDiscussion() throws Exception {
+        var article = article(1);
+        var author = user("root_author", 3L);
+        var parent = threadComment(article, author, 0L, " root");
+        var reply = threadComment(article, root, parent.getId(), " reply");
+        var nested = threadComment(article, root, reply.getId(), " nested");
+        request(author, delete("/comments/delete/" + parent.getId()), 200);
+        var threads = data(request(root, get("/comments/threads").param("articleId", article.getId().toString()), 200));
+        assertEquals(reply.getId(), threads.path("records").get(0).path("id").asLong());
+        assertEquals(1, threads.path("records").get(0).path("replyCount").asInt());
+        assertEquals(reply.getId(), comments.selectOneById(nested.getId()).getParentId());
+        request(author, body(put("/comments/release"), Map.of("articleId", article.getId(),
+                "parentId", parent.getId(), "content", marker + " rejected")), 404);
+    }
+
+    @Test void notificationsFollowRecipientsAndCurrentArticleVisibility() throws Exception {
+        var article = article(1);
+        var reader = user("notification_reader", 3L);
+        var bystander = user("notification_bystander", 3L);
+        request(reader, body(put("/comments/release"), Map.of("articleId", article.getId(),
+                "content", marker + " notification")), 200);
+        var authorInbox = data(request(root, get("/notifications/comments"), 200));
+        long commentId = authorInbox.path("page").path("records").get(0).path("id").asLong();
+        assertEquals(1, authorInbox.path("unreadCount").asInt());
+        assertEquals("article_comment", authorInbox.path("page").path("records").get(0).path("kind").asText());
+        request(bystander, put("/notifications/comments/read").param("id", Long.toString(commentId)), 200);
+        assertEquals(1, data(request(root, get("/notifications/comments"), 200)).path("unreadCount").asInt());
+        request(root, put("/notifications/comments/read").param("id", Long.toString(commentId)), 200);
+        assertEquals(0, data(request(root, get("/notifications/comments"), 200)).path("unreadCount").asInt());
+        request(root, body(put("/comments/release"), Map.of("articleId", article.getId(),
+                "parentId", commentId, "content", marker + " reply notification")), 200);
+        var readerInbox = data(request(reader, get("/notifications/comments"), 200));
+        assertEquals(1, readerInbox.path("unreadCount").asInt());
+        assertEquals("comment_reply", readerInbox.path("page").path("records").get(0).path("kind").asText());
+        assertEquals(0, data(request(bystander, get("/notifications/comments"), 200)).path("page").path("totalRow").asInt());
+        request(reader, delete("/comments/delete/" + commentId), 200);
+        assertEquals(0, data(request(root, get("/notifications/comments"), 200)).path("page").path("totalRow").asInt());
+        assertEquals(1, data(request(reader, get("/notifications/comments"), 200)).path("unreadCount").asInt());
+        articles.update(Article.create().setId(article.getId()).setStatus(0));
+        assertEquals(0, data(request(reader, get("/notifications/comments"), 200)).path("page").path("totalRow").asInt());
     }
 
     @Test void deletingARootRemovesAllRepliesAndStopsFurtherReplying() throws Exception {

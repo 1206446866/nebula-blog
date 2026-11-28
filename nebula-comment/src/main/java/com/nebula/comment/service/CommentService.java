@@ -55,7 +55,7 @@ public interface CommentService extends IService<Comment> {
     Boolean releaseComment(ReleaseCommentDto dto);
 
     /**
-     * 校验本人或管理员权限后，删除评论及其全部后续回复和点赞关联。
+     * 普通用户删除本人评论及其点赞，回复接到上一级；管理员可删除整条评论分支。
      *
      * @param id 待删除评论ID
      * @return 是否删除成功

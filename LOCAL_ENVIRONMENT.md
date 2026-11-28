@@ -143,6 +143,7 @@ docker compose -f D:\DockerData\nebula-docker\docker-compose.yml ps
 
 - 新环境需使用迁移账号通过MyBatis-Flex依次执行[编辑备份迁移](database/migrations/20261027_article_workspace.sql)、[阅读库迁移](database/migrations/20261027_reading_library.sql)、[版本历史迁移](database/migrations/20261027_article_revision.sql)、[系列迁移](database/migrations/20261027_article_series.sql)。
 - 以上脚本分别添加文章编辑版本与 `article_workspace`，以及 `article_reading`、`article_revision`、`article_series`、`article_series_item` 表；已有 `edit_version` 字段时不要重复执行对应的 `ALTER TABLE`。应用账号仍只使用项目库读写权限。
+- 启用站内评论通知前，先用迁移账号通过 MyBatis-Flex 执行[评论通知迁移](database/migrations/20261128_comment_notification.sql)，再启动新版后端。该脚本添加 `comment_notification` 表，现有评论无需补录通知。
 - 书架入口为 `/library`；系列发现和详情为 `/series`、`/series/:id`，个人系列管理为 `/series?mine=1`。功能使用规则见 [更新日志](更新日志.md)。
 
 ## 原始验收材料
