@@ -13,6 +13,8 @@ import * as resource from '../src/utils/resource.ts'
 import * as markdownFile from '../src/utils/markdown-file.ts'
 import * as privateCache from '../src/utils/private-cache.ts'
 import * as sessionExit from '../src/utils/session-exit.ts'
+import * as httpError from '../src/utils/http-error.ts'
+import { isAxiosError } from 'axios'
 
 const source = readFileSync(
   new URL('../src/views/home/article/write/logic/useArticleWriter.ts', import.meta.url),
@@ -66,6 +68,14 @@ function harness(options = {}) {
   const deps = {
     '@/utils/private-cache': privateCache,
     '@/utils/session-exit': sessionExit,
+    '@/utils/http-error': httpError,
+    axios: { isAxiosError },
+    '@/api/writing-assistant': {
+      suggestWritingApi: async (input, signal) => {
+        state.calls.push(['suggest', input, signal])
+        return { data: state.suggest ? await state.suggest(input) : { text: '新建议', tags: [] } }
+      },
+    },
     '@/api/article-export': { archiveWritingApi: async () => new Blob(['archive']) },
     '@/utils/markdown-file': markdownFile,
     '@/api/article-workspace': {
@@ -147,7 +157,7 @@ function harness(options = {}) {
       },
     },
     '@/api/category': { listCategoryApi: async () => ({ data: [] }) },
-    '@/api/tag': { listTagApi: async () => ({ data: [] }) },
+    '@/api/tag': { listTagApi: async () => ({ data: options.catalogTags || [] }) },
     '@/stores/auth': { useAuthStore: () => auth },
     '@/constants/role': { Role },
     '@/utils/article-query': { positiveId },
@@ -247,6 +257,76 @@ function shortcut(h, key, extra = {}) {
   })
   return prevented
 }
+
+test('写作助手只发送选中文字，应用后可以撤销且不触发保存', async () => {
+  const h = harness({ id: 12 })
+  await settle()
+  const original = '首段。然后呢，检查连接。末段。'
+  const input = attachBody(h, original, 3, original.length - 3)
+  const assistant = h.view.writingAssistant
+  assistant.open()
+  assistant.task.value = 'POLISH'
+  await assistant.generate()
+  const [, sent] = h.state.calls.find(([name]) => name === 'suggest')
+  assert.equal(sent.articleId, 12)
+  assert.equal(sent.text, '然后呢，检查连接。')
+  assert.equal(sent.title, undefined)
+  assert.equal(h.view.form.content, original)
+  assistant.apply()
+  await settle()
+  assert.equal(input.value, '首段。新建议末段。')
+  assert.equal(h.view.canUndoBody.value, true)
+  h.view.moveBodyHistory()
+  await settle()
+  assert.equal(input.value, original)
+  assert.ok(h.state.calls.every(([name]) => ['load', 'suggest'].includes(name)))
+  h.dispose()
+})
+
+test('正文变更后禁用旧建议，关闭助手会取消未完成的请求', async () => {
+  const pending = deferred()
+  const h = harness({ suggest: (request) => request.task === 'OUTLINE' ? pending.promise : { text: '建议标题' } })
+  await settle()
+  h.fill()
+  const assistant = h.view.writingAssistant
+  assistant.open()
+  await assistant.generate()
+  h.view.form.content += '\n新段落'
+  assert.equal(assistant.canApply.value, false)
+  assistant.apply()
+  assert.equal(h.view.form.title, ' New title ')
+  assistant.task.value = 'OUTLINE'
+  const result = assistant.generate()
+  const [, , signal] = h.state.calls.at(-1)
+  assistant.close()
+  assert.equal(signal.aborted, true)
+  pending.resolve({ text: '旧大纲' })
+  await result
+  assert.equal(assistant.suggestion.value, undefined)
+  h.dispose()
+})
+
+test('标签建议只添加目录中仍可读且未使用的标签', async () => {
+  const h = harness({
+    permissions: ['article:create', 'tag:list'],
+    catalogTags: [{ id: 4, name: 'Java' }, { id: 8, name: 'Redis' }, { id: 11, name: 'Vue' }],
+    suggest: () => ({ text: '', tags: ['Java', 'Redis', '失效标签'] }),
+  })
+  await settle()
+  await h.view.loadCatalogs()
+  h.fill()
+  h.view.form.content = 'Java 和 Redis'
+  const assistant = h.view.writingAssistant
+  assistant.open()
+  assistant.task.value = 'TAGS'
+  await assistant.generate()
+  const [, sent] = h.state.calls.at(-1)
+  assert.deepEqual([...sent.tags], ['Java', 'Redis'])
+  assert.deepEqual([...h.view.form.tagIds], [4])
+  assistant.apply()
+  assert.deepEqual([...h.view.form.tagIds], [4, 8])
+  h.dispose()
+})
 
 for (const [name, action] of [
   ['加粗', (v) => v.insertMarkdown('**', '**')],
