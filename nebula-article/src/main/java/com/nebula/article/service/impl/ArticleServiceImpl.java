@@ -21,6 +21,7 @@ import com.nebula.article.service.ArticleTagService;
 import com.nebula.article.vo.ArticleVO;
 import com.nebula.common.constant.ArticleStatus;
 import com.nebula.common.exception.BusinessException;
+import com.nebula.media.service.MediaService;
 import com.nebula.common.redis.RedisService;
 import com.nebula.common.util.SecurityUtils;
 import com.nebula.common.util.PageLimits;
@@ -58,7 +59,7 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper, Article> impl
     private final ArticleReadAccess articleReadAccess;
     private final ArticleCatalogReferences references;
     private final com.nebula.article.service.ArticleRevisionService revisions;
-    private final com.nebula.media.service.MediaService mediaService;
+    private final MediaService mediaService;
     private static final ZoneId ZONE_ID = ZoneId.of("Asia/Shanghai");
 
     @Override
@@ -76,7 +77,7 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper, Article> impl
         } else {
             queryWrapper.orderBy(ARTICLE.CREATE_TIME.desc(), ARTICLE.ID.desc());
         }
-        return pageWithoutWideSort(dto.getCurrent(), dto.getSize(), queryWrapper).map(a -> BeanUtil.copyProperties(a, ArticleVO.class));
+        return toReadPage(pageWithoutWideSort(dto.getCurrent(), dto.getSize(), queryWrapper), false);
     }
 
 
@@ -90,6 +91,9 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper, Article> impl
         ArticleVO articleVO = toDetailVO(article);
         populateCatalogReferences(articleVO, id);
         if (published) {
+            String content = article.getContent();
+            if (content != null) articleVO.setContent(MediaService.publicArticleContent(
+                    content, mediaService.publicArticleImageIds(List.of(content))));
             boolean increased = increaseViewCount(id, viewerId);
             articleVO.setViewCount((article.getViewCount() == null ? 0L : article.getViewCount()) + (increased ? 1 : 0));
         }
@@ -103,6 +107,20 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper, Article> impl
     /** 将文章实体转换为详情展示对象，关联分类与标签由后续步骤补充。 */
     private ArticleVO toDetailVO(Article article) {
         return BeanUtil.copyProperties(article, ArticleVO.class);
+    }
+
+    /** 按页映射公开正文图片，草稿和编辑接口保留原始引用。 */
+    private Page<ArticleVO> toReadPage(Page<Article> articles, boolean guest) {
+        var imageIds = mediaService.publicArticleImageIds(articles.getRecords().stream()
+                .filter(article -> ArticleStatus.PUBLISHED.getCode().equals(article.getStatus()))
+                .map(Article::getContent).toList());
+        return articles.map(article -> {
+            var view = toDetailVO(article);
+            if (ArticleStatus.PUBLISHED.getCode().equals(article.getStatus())) {
+                view.setContent(MediaService.publicArticleContent(article.getContent(), imageIds));
+            }
+            return guest ? forGuest(view) : view;
+        });
     }
 
     /** 游客只读取展示字段，互动状态返回未点赞。 */
@@ -250,10 +268,7 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper, Article> impl
         applyCatalogFilters(query, dto);
         query.orderBy(ARTICLE.CREATE_TIME.desc(), ARTICLE.ID.desc());
         boolean guest = SecurityUtils.getLoginUser() == null;
-        return pageWithoutWideSort(dto.getCurrent(), dto.getSize(), query).map(article -> {
-            ArticleVO view = toDetailVO(article);
-            return guest ? forGuest(view) : view;
-        });
+        return toReadPage(pageWithoutWideSort(dto.getCurrent(), dto.getSize(), query), guest);
     }
 
     /** 先按覆盖索引分页编号，再取本页完整数据，避免跳页时读取和排序整批正文；调用方须使用只读事务。 */

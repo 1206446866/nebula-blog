@@ -4,7 +4,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 
 import java.time.LocalDateTime;
 
-/** 游客可见的用户资料，公开资源地址不携带上传目录中的登录账号。 */
+/** 公开用户资料，公开头像地址不携带上传目录中的登录账号。 */
 public record PublicUserVO(Long id, String username, String avatar,
                            @JsonFormat(pattern = "yyyy-MM-dd HH:mm") LocalDateTime createTime) {
     /** 保留公开的外链头像，本地头像通过用户编号读取。 */

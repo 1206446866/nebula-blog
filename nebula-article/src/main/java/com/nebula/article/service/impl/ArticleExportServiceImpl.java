@@ -3,6 +3,7 @@ package com.nebula.article.service.impl;
 import com.nebula.article.service.ArticleExportService;
 import com.nebula.article.service.ArticleReadAccess;
 import com.nebula.common.exception.BusinessException;
+import com.nebula.common.constant.ArticleStatus;
 import com.nebula.common.util.SecurityUtils;
 import com.nebula.media.service.ImageStorage;
 import com.nebula.media.service.MediaService;
@@ -30,8 +31,13 @@ public class ArticleExportServiceImpl implements ArticleExportService {
     public File export(long articleId, boolean images) {
         if (!SecurityUtils.hasPermission("article:list")) throw new AccessDeniedException("需要文章阅读权限");
         var article = access.requireReadableArticle(articleId);
-        return images ? zip(article.getTitle(), article.getContent())
-                : new File(filename(article.getTitle()) + ".md", "text/markdown", markdown(article.getTitle(), article.getContent()).getBytes(StandardCharsets.UTF_8));
+        if (images) return zip(article.getTitle(), article.getContent());
+        String content = article.getContent();
+        if (ArticleStatus.PUBLISHED.getCode().equals(article.getStatus())) {
+            content = MediaService.publicArticleContent(content, media.publicArticleImageIds(List.of(content)));
+        }
+        return new File(filename(article.getTitle()) + ".md", "text/markdown",
+                markdown(article.getTitle(), content).getBytes(StandardCharsets.UTF_8));
     }
 
     @Override

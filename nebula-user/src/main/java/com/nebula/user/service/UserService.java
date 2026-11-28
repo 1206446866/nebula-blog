@@ -6,6 +6,7 @@ import com.nebula.user.dto.CancelAccountDTO;
 import com.nebula.user.dto.EditUserDTO;
 import com.nebula.user.dto.UpdateNameDTO;
 import com.nebula.user.entity.User;
+import com.nebula.user.vo.PublicUserVO;
 import com.nebula.user.vo.UserVO;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -85,7 +86,7 @@ public interface UserService extends IService<User> {
      * @param userId 用户编号
      * @return 公开资料，目标不存在或不可见时为空
      */
-    com.nebula.user.vo.PublicUserVO getPublicUserById(Long userId);
+    PublicUserVO getPublicUserById(Long userId);
 
     /**
      * 修改当前登录用户的显示昵称，不修改登录NID。
@@ -96,10 +97,10 @@ public interface UserService extends IService<User> {
     Boolean rename(UpdateNameDTO dto);
 
     /**
-     * 批量查询未删除用户的公开展示资料，空列表不查询。
+     * 批量查询正常账号的公开资料，空列表不查询。
      *
      * @param ids 用户ID列表
-     * @return 不含密码的用户展示列表
+     * @return 公开用户资料列表
      */
-    List<UserVO> getUserByIds(List<Long> ids);
+    List<PublicUserVO> getPublicUsersByIds(List<Long> ids);
 }

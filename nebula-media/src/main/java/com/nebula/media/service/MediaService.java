@@ -19,7 +19,9 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import static com.nebula.media.entity.table.MediaAssetTableDef.MEDIA_ASSET;
 
 @Slf4j
@@ -33,6 +35,8 @@ public class MediaService {
     private final MediaQuotaService quota;
     private final ThumbnailService thumbnails;
     private static final Pattern ARTICLE_PATH = Pattern.compile("upload/article/[A-Za-z0-9_-]{1,64}/[0-9]{8}/[a-f0-9]{32}\\.(?:jpg|png|gif|webp)");
+    private static final Pattern PUBLIC_ARTICLE_REFERENCE = Pattern.compile(
+            "(?<![\\w/.:?=&%-])(?:/(?:api/)?)?(" + ARTICLE_PATH.pattern() + ")(?![\\w.-])");
 
     public record View(MediaAsset asset, List<MediaReferences.Reference> references) {}
 
@@ -101,6 +105,37 @@ public class MediaService {
         if (asset == null || references(path).stream().noneMatch(MediaReferences.Reference::publiclyReadable))
             throw new BusinessException(MediaError.NOT_FOUND);
         return asset;
+    }
+
+    /** 只返回当前仍被已发布文章引用的正文图片。 */
+    public MediaAsset requirePublicArticleImage(Long id) {
+        var asset = mapper.selectOneById(id);
+        if (asset == null || !"article".equals(asset.getBusiness())
+                || references(asset.getPath()).stream().noneMatch(MediaReferences.Reference::publiclyReadable)) {
+            throw new BusinessException(MediaError.NOT_FOUND);
+        }
+        return asset;
+    }
+
+    /** 一次解析一批公开正文中的本地图片路径，复用现有媒体编号。 */
+    public Map<String, Long> publicArticleImageIds(Collection<String> contents) {
+        Set<String> paths = new HashSet<>();
+        for (String content : contents) {
+            if (content != null) PUBLIC_ARTICLE_REFERENCE.matcher(content).results().forEach(match -> paths.add(match.group(1)));
+        }
+        if (paths.isEmpty()) return Map.of();
+        return mapper.selectListByQuery(QueryWrapper.create().select(MEDIA_ASSET.ID, MEDIA_ASSET.PATH)
+                        .where(MEDIA_ASSET.BUSINESS.eq("article")).and(MEDIA_ASSET.PATH.in(paths)))
+                .stream().collect(Collectors.toMap(MediaAsset::getPath, MediaAsset::getId));
+    }
+
+    /** 输出公开链接，找不到关联记录的旧链接仍隐藏上传目录。 */
+    public static String publicArticleContent(String content, Map<String, Long> imageIds) {
+        if (content == null) return null;
+        return PUBLIC_ARTICLE_REFERENCE.matcher(content).replaceAll(match -> {
+            Long id = imageIds.get(match.group(1));
+            return Matcher.quoteReplacement("/upload/public-image/" + (id == null ? "missing" : id));
+        });
     }
 
     public MediaAsset requirePathFile(String path) {

@@ -32,7 +32,7 @@ public interface UserFollowService {
     Page<CommunityUserVO> connections(Long userId, boolean followers, int current, int size);
 
     /**
-     * 发现正常状态的社区用户，排除本人，支持昵称和NID搜索。
+     * 发现正常状态的社区用户，排除本人，按公开昵称搜索。
      * @param keyword 关键词，可为空，最多50字符
      * @param current 页码，从1开始，越界返回最后一页
      * @param size 每页条数，1到100

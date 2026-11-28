@@ -32,11 +32,12 @@ public class ApiController {
     private final TagHomeFacade tagHomeFacade;
 
     @Operation(summary = "获取用户主页信息",
-            description = "游客只读取正常账号的公开资料、已发布文章及公开评论。私人草稿及登录记录仅对本人展示。")
+            description = "查看他人主页时，只返回正常账号的公开资料、已发布文章及公开评论。账号资料、私人草稿及登录记录仅对本人展示。")
     @GetMapping("/profile/{id}")
     public Result<?> getProfile(@Parameter(description = "用户编号") @PathVariable("id") @Min(value = 1, message = "非法的用户ID") Long id, @Valid ProfileQueryDto dto) {
-        return Result.success(SecurityUtils.getLoginUser() == null
-                ? userProfileFacade.getPublicProfile(id, dto) : userProfileFacade.getProfile(id, dto));
+        var viewer = SecurityUtils.getLoginUser();
+        return Result.success(viewer != null && id.equals(viewer.getUserId())
+                ? userProfileFacade.getProfile(id, dto) : userProfileFacade.getPublicProfile(id, dto));
     }
 
     @Operation(summary = "获取标签主页信息",

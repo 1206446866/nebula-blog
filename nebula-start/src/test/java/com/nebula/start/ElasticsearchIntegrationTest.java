@@ -134,6 +134,18 @@ class ElasticsearchIntegrationTest extends JwtIntegrationTestSupport {
         assertFalse(draft.path("_source").path("live").asBoolean());assertEquals(0,draft.path("_source").path("text").size());
     }
 
+    @Test void ordinaryReadersCannotDiscoverLoginNamesFromEsCandidatesOrCounts() throws Exception {
+        User reader = user(3L);
+        String token = jwt.createToken(reader);
+        tokens.add(token);
+        synchronizedIndex();
+        mvc.perform(get("/search").header("Authorization", "Bearer " + token)
+                        .param("q", owner.getNid()).param("type", "user"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.counts.user").value(0))
+                .andExpect(jsonPath("$.data.page.records").isEmpty());
+    }
+
     @Test void realMysqlCollationIsTheIndependentOracleForLiteralUnicodeAndSymbolCases() throws Exception {
         var contents=List.of("星云博客","星空云海","的地得","a i de in is the","data database","Java spring boot","Sarah","aaaa",
                 "C++ C#","a,b","a.b","ab cd","a bc","ab","bc","abc","literal%_!","\"quoted\" +required -excluded",

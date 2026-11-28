@@ -2,11 +2,13 @@ package com.nebula.api.service.impl;
 
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.row.RowMapper;
+import com.mybatisflex.core.row.Row;
 import com.nebula.api.search.SearchHit;
 import com.nebula.api.vo.search.*;
 import com.nebula.common.exception.BusinessException;
 import com.nebula.common.exception.code.SearchErrorCode;
 import com.nebula.common.util.SecurityUtils;
+import com.nebula.media.service.MediaService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -17,10 +19,12 @@ import java.util.*;
 public class SearchSourceService {
     static final List<String> TYPES = List.of("article", "comment", "user", "category", "tag");
     private final RowMapper queries;
+    private final MediaService media;
 
-    public SearchSourceService(SqlSessionTemplate sessions) {
+    public SearchSourceService(SqlSessionTemplate sessions, MediaService media) {
         // 使用当前应用上下文的Flex会话，确保每条查询都加入本服务的限时事务。
         this.queries = sessions.getMapper(RowMapper.class);
+        this.media = media;
     }
 
     /** 仅按有界候选编号回查当前公开资料、权限、原包含规则与同步版本，不采信ES展示字段。 */
@@ -36,9 +40,11 @@ public class SearchSourceService {
             String sql = entry.getValue().sql.replaceFirst("SELECT ", "SELECT st.generation search_generation,")
                     .replace(" WHERE ", " LEFT JOIN search_sync_task st ON st.kind='" + entry.getKey() + "' AND st.target_id=" + tableAlias + ".id WHERE ")
                     + " AND " + tableAlias + ".id IN (" + String.join(",", Collections.nCopies(expected.size(), "?")) + ")";
-            for (var row : queries.selectListBySql(sql, parameters.toArray())) {
+            var rows = queries.selectListBySql(sql, parameters.toArray());
+            var imageIds = excerptImageIds(rows, entry.getKey());
+            for (var row : rows) {
                 if (!Objects.equals(expected.get(row.getLong("id")), row.getLong("search_generation"))) continue;
-                var item = item(row);
+                var item = item(row, imageIds);
                 result.put(item.type() + ":" + item.id(), item);
             }
         }
@@ -80,8 +86,11 @@ public class SearchSourceService {
             if (ids.isEmpty()) continue;
             var parameters = new ArrayList<Object>(entry.getValue().args); parameters.addAll(ids);
             String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-            for (var row : queries.selectListBySql(entry.getValue().sql + " AND " + alias(entry.getKey()) + ".id IN (" + placeholders + ")", parameters.toArray())) {
-                var item = item(row);
+            var detailRows = queries.selectListBySql(entry.getValue().sql + " AND " + alias(entry.getKey())
+                    + ".id IN (" + placeholders + ")", parameters.toArray());
+            var imageIds = excerptImageIds(detailRows, entry.getKey());
+            for (var row : detailRows) {
+                var item = item(row, imageIds);
                 details.put(item.type() + ":" + item.id(), item);
             }
         }
@@ -101,15 +110,21 @@ public class SearchSourceService {
         return allowed;
     }
 
+    /** 仅具备用户管理查询权限的管理员可以在检索中使用登录账号。 */
+    static boolean canSearchAccounts() {
+        return SecurityUtils.isAdmin() && SecurityUtils.hasPermission("user:list");
+    }
+
     /** 仅拼接固定SQL片段；关键词全部绑定，并将通配符当作普通文字处理。 */
     private Map<String, Source> sources(String pattern) {
         var sources = new LinkedHashMap<String, Source>();
         var allowed = allowedTypes();
         if (allowed.contains("article")) {
-            sources.put("article", new Source("SELECT 'article' kind,a.id,a.id target_id,a.title,LEFT(a.content,180) excerpt,NULL avatar,a.create_time occurred_at FROM article a WHERE a.deleted=0 AND a.status=1 AND (a.title LIKE ? ESCAPE '!' OR a.content LIKE ? ESCAPE '!' OR a.author LIKE ? ESCAPE '!')", List.of(pattern, pattern, pattern)));
+            // 多读一个最长图片路径的余量，映射完成后再截取展示摘要。
+            sources.put("article", new Source("SELECT 'article' kind,a.id,a.id target_id,a.title,LEFT(a.content,320) excerpt,NULL avatar,a.create_time occurred_at FROM article a WHERE a.deleted=0 AND a.status=1 AND (a.title LIKE ? ESCAPE '!' OR a.content LIKE ? ESCAPE '!' OR a.author LIKE ? ESCAPE '!')", List.of(pattern, pattern, pattern)));
             sources.put("comment", new Source("SELECT 'comment' kind,c.id,c.article_id target_id,a.title,LEFT(c.content,180) excerpt,NULL avatar,c.create_time occurred_at FROM comment c JOIN article a ON a.id=c.article_id WHERE c.status=0 AND a.deleted=0 AND a.status=1 AND c.content LIKE ? ESCAPE '!'", List.of(pattern)));
         }
-        if (SecurityUtils.getLoginUser() == null) {
+        if (!canSearchAccounts()) {
             sources.put("user", new Source("SELECT 'user' kind,u.id,u.id target_id,u.username title,NULL excerpt,u.avatar,NULL occurred_at FROM user u WHERE u.deleted=0 AND u.status=0 AND u.username LIKE ? ESCAPE '!'", List.of(pattern)));
         } else {
             sources.put("user", new Source("SELECT 'user' kind,u.id,u.id target_id,u.username title,u.nid excerpt,u.avatar,u.create_time occurred_at FROM user u WHERE u.deleted=0 AND u.status=0 AND (u.username LIKE ? ESCAPE '!' OR u.nid LIKE ? ESCAPE '!')", List.of(pattern, pattern)));
@@ -121,16 +136,27 @@ public class SearchSourceService {
         return sources;
     }
 
-    /** 使用数据库核验后的展示字段，游客头像通过公开地址读取。 */
-    private SearchItemVO item(com.mybatisflex.core.row.Row row) {
+    /** 使用数据库核验后的展示字段，用户头像通过公开地址读取。 */
+    private SearchItemVO item(Row row, Map<String, Long> imageIds) {
         String kind = row.getString("kind");
         Long id = row.getLong("id");
         String avatar = row.getString("avatar");
-        if ("user".equals(kind) && SecurityUtils.getLoginUser() == null) {
+        if ("user".equals(kind)) {
             avatar = com.nebula.user.vo.PublicUserVO.avatarUrl(id, avatar);
         }
+        String excerpt = row.getString("excerpt");
+        if ("article".equals(kind) && excerpt != null) {
+            excerpt = MediaService.publicArticleContent(excerpt, imageIds);
+            excerpt = excerpt.substring(0, excerpt.offsetByCodePoints(0, Math.min(180, excerpt.codePointCount(0, excerpt.length()))));
+        }
         return new SearchItemVO(kind, id, row.getLong("target_id"), row.getString("title"),
-                row.getString("excerpt"), avatar, row.getString("occurred_at"));
+                excerpt, avatar, row.getString("occurred_at"));
+    }
+
+    /** 仅文章摘要需要按批次查找正文图片编号。 */
+    private Map<String, Long> excerptImageIds(List<Row> rows, String kind) {
+        return "article".equals(kind) ? media.publicArticleImageIds(rows.stream().map(row -> row.getString("excerpt")).toList())
+                : Map.of();
     }
 
     /** 各表仅返回排序所需列，避免不同正文排序规则参与联合查询。 */

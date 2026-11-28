@@ -361,7 +361,7 @@ class ContentVisibilityIntegrationTest extends JwtIntegrationTestSupport {
         assertFalse(replies.path("records").get(0).path("liked").booleanValue());
         assertEquals(publicAvatar, replies.path("records").get(0).path("avatar").asText());
         as(reader, get("/comments/{id}/replies", publicComment.getId()))
-                .andExpect(jsonPath("$.data.records[0].avatar").value(storageAvatar));
+                .andExpect(jsonPath("$.data.records[0].avatar").value(publicAvatar));
         for (Article hidden : List.of(draft, offline, deleted)) {
             mvc.perform(get("/comments/threads").param("articleId", hidden.getId().toString()))
                     .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(40401));
@@ -436,6 +436,31 @@ class ContentVisibilityIntegrationTest extends JwtIntegrationTestSupport {
         row.set("public_visible", publiclyVisible);
         Db.insert("article_series", row);
         return row.getLong("id");
+    }
+
+    @Test
+    void nonOwnersCannotReadPrivateAccountFieldsFromProfileOrUserLookup() throws Exception {
+        users.update(User.create().setId(author.getId()).setEmail(marker + "@example.invalid"));
+        for (User viewer : List.of(reader, user(2L), user(1L))) {
+            as(viewer, get("/api/profile/{id}", author.getId()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.userProfileInfoVO.username").value(author.getUsername()))
+                    .andExpect(jsonPath("$.data.userProfileInfoVO.nid").doesNotHaveJsonPath())
+                    .andExpect(jsonPath("$.data.userProfileInfoVO.status").doesNotHaveJsonPath())
+                    .andExpect(jsonPath("$.data.userProfileInfoVO.roles").doesNotHaveJsonPath())
+                    .andExpect(jsonPath("$.data.userProfileInfoVO.email").doesNotHaveJsonPath())
+                    .andExpect(jsonPath("$.data.loginLogs").doesNotHaveJsonPath())
+                    .andExpect(jsonPath("$.data.draftArticles").doesNotHaveJsonPath());
+        }
+        as(author, get("/api/profile/{id}", author.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.userProfileInfoVO.nid").value(author.getNid()))
+                .andExpect(jsonPath("$.data.userProfileInfoVO.email").value(marker + "@example.invalid"));
+        as(reader, get("/users/{id}", author.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nid").doesNotHaveJsonPath());
+        as(reader, get("/users/batch").param("ids", author.getId().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].username").value(author.getUsername()))
+                .andExpect(jsonPath("$.data[0].nid").doesNotHaveJsonPath());
     }
 
     @Test

@@ -6,15 +6,14 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.media.SchemaProperty;
-import cn.hutool.core.bean.BeanUtil;
 import com.mybatisflex.core.paginate.Page;
 import com.nebula.common.result.Result;
 import com.nebula.common.util.SecurityUtils;
 import com.nebula.user.dto.EditUserDTO;
 import com.nebula.user.dto.CancelAccountDTO;
 import com.nebula.user.dto.UpdateNameDTO;
-import com.nebula.user.entity.User;
 import com.nebula.user.service.UserService;
+import com.nebula.user.vo.PublicUserVO;
 import com.nebula.user.vo.UserVO;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
@@ -100,19 +99,17 @@ public class UserController {
     }
 
     @Operation(summary = "查询用户公开资料",
-            description = "游客仅返回正常账号的公开昵称、头像和创建时间，目标不可见时返回空数据。")
+            description = "返回正常账号的公开昵称、头像和创建时间，目标不可见时返回空数据。")
     @GetMapping("/{userId}")
-    public Result<?> getUserById(@Parameter(description = "用户编号") @PathVariable @Min(1) Long userId) {
-        if (SecurityUtils.getLoginUser() == null) return Result.success(userService.getPublicUserById(userId));
-        User user = userService.getUserById(userId);
-        return Result.success(user == null ? null : BeanUtil.copyProperties(user, UserVO.class));
+    public Result<PublicUserVO> getUserById(@Parameter(description = "用户编号") @PathVariable @Min(1) Long userId) {
+        return Result.success(userService.getPublicUserById(userId));
     }
 
 
     @Operation(summary = "批量查询用户公开资料",
-            description = "按编号批量返回允许公开展示的用户资料，不返回密码等敏感字段。")
+            description = "需登录，按编号批量返回正常账号的公开昵称、头像和创建时间。")
     @GetMapping("/batch")
-    public Result<List<UserVO>> getUserByIds(@Parameter(description = "用户编号列表") @RequestParam List<Long> ids) {
-        return Result.success(userService.getUserByIds(ids));
+    public Result<List<PublicUserVO>> getUserByIds(@Parameter(description = "用户编号列表") @RequestParam List<Long> ids) {
+        return Result.success(userService.getPublicUsersByIds(ids));
     }
 }

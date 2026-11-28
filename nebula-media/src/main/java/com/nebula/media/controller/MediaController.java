@@ -82,6 +82,13 @@ public class MediaController {
         return servePublicPath(path);
     }
 
+    @Operation(summary = "按媒体编号读取公开正文图片", description = "只读取仍被已发布文章引用的正文图片。")
+    @GetMapping("/upload/public-image/{id:[0-9]+}")
+    public ResponseEntity<FileSystemResource> publicArticleImage(
+            @Parameter(description = "媒体编号") @PathVariable Long id) {
+        return image(media.requirePublicArticleImage(id));
+    }
+
     @Operation(summary = "按用户编号读取当前公开头像", description = "只读取正常账号当前使用的本地头像。")
     @GetMapping("/upload/public-avatar/{userId:[0-9]+}")
     public ResponseEntity<FileSystemResource> publicAvatar(@PathVariable Long userId) {

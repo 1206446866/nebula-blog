@@ -22,6 +22,7 @@ import com.nebula.user.mapper.UserMapper;
 import com.nebula.user.mapper.UserRoleMapper;
 import com.nebula.user.service.UserService;
 import com.nebula.user.vo.UserVO;
+import com.nebula.user.vo.PublicUserVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.security.access.AccessDeniedException;
@@ -188,13 +189,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     public User getUserById(Long userId) { return getById(userId); }
 
     @Override
-    public com.nebula.user.vo.PublicUserVO getPublicUserById(Long userId) {
-        var user = mapper.selectOneByQuery(QueryWrapper.create()
-                .select(USER.ID, USER.USERNAME, USER.AVATAR, USER.CREATE_TIME)
-                .where(USER.ID.eq(userId)).and(USER.STATUS.eq(com.nebula.common.constant.UserStatus.NORMAL.getCode())));
-        if (user == null) return null;
-        return new com.nebula.user.vo.PublicUserVO(user.getId(), user.getUsername(),
-                com.nebula.user.vo.PublicUserVO.avatarUrl(user.getId(), user.getAvatar()), user.getCreateTime());
+    public PublicUserVO getPublicUserById(Long userId) {
+        return getPublicUsersByIds(List.of(userId)).stream().findFirst().orElse(null);
     }
 
     @Override
@@ -203,11 +199,15 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     }
 
     @Override
-    public List<UserVO> getUserByIds(List<Long> ids) {
+    public List<PublicUserVO> getPublicUsersByIds(List<Long> ids) {
         if (CollUtil.isEmpty(ids)) {
             return Collections.emptyList();
         }
-        return listAs(QueryWrapper.create().where(USER.ID.in(ids)), UserVO.class);
+        return mapper.selectListByQuery(QueryWrapper.create()
+                        .select(USER.ID, USER.USERNAME, USER.AVATAR, USER.CREATE_TIME)
+                        .where(USER.ID.in(ids)).and(USER.STATUS.eq(UserStatus.NORMAL.getCode())))
+                .stream().map(user -> new PublicUserVO(user.getId(), user.getUsername(),
+                        PublicUserVO.avatarUrl(user.getId(), user.getAvatar()), user.getCreateTime())).toList();
     }
 
     /**

@@ -123,15 +123,17 @@ class UserFollowIntegrationTest extends JwtIntegrationTestSupport {
                 .andExpect(jsonPath("$.data.pageNumber").value(2)).andExpect(jsonPath("$.data.records[0].id").value(first.getId()));
     }
 
-    @Test void discoverySearchesNidAndNicknameAndExcludesSelfDisabledAndDeleted() throws Exception {
+    @Test void discoveryUsesOnlyPublicNicknamesAndExcludesSelfDisabledAndDeleted() throws Exception {
         User actor = user(), target = user(), disabled = user(), deleted = user(); String marker = "community" + UUID.randomUUID().toString().replace("-", "");
         for (User u : List.of(actor, target, disabled, deleted)) users.update(User.create().setId(u.getId()).setUsername(marker));
         users.update(User.create().setId(disabled.getId()).setStatus(2)); users.deleteById(deleted.getId());
         String token = auth(actor);
-        for (String keyword : List.of(marker, target.getNid()))
-            mvc.perform(get("/community/users").param("keyword", keyword).header("Authorization", token))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalRow").value(1))
-                    .andExpect(jsonPath("$.data.records[0].id").value(target.getId()));
+        mvc.perform(get("/community/users").param("keyword", marker).header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalRow").value(1))
+                .andExpect(jsonPath("$.data.records[0].id").value(target.getId()))
+                .andExpect(jsonPath("$.data.records[0].nid").doesNotHaveJsonPath());
+        mvc.perform(get("/community/users").param("keyword", target.getNid()).header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalRow").value(0));
     }
 
     @Test void invalidIdsPaginationAndLongSearchAreRejected() throws Exception {

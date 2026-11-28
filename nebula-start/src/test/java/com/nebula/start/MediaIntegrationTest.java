@@ -125,9 +125,31 @@ class MediaIntegrationTest extends JwtIntegrationTestSupport {
     }
     @Test void publishedAndUnpublishedVisibilityTracksCurrentDatabase() throws Exception {
         User owner = user(3L); MediaAsset asset = upload(owner); Article article = reference(owner, asset, 1);
+        String alias = "/upload/public-image/" + asset.getId();
+        String publicMarkdown = "![配图](" + alias + ")";
         mvc.perform(get("/" + asset.getPath())).andExpect(status().isOk());
+        mvc.perform(get(alias)).andExpect(status().isOk()).andExpect(content().contentType("image/png"));
+        mvc.perform(head(alias)).andExpect(status().isOk());
+        mvc.perform(get("/articles/{id}", article.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content").value(publicMarkdown));
+        mvc.perform(get("/articles/published").param("userId", owner.getId().toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.records[0].content").value(publicMarkdown));
+        mvc.perform(get("/api/profile/{id}", owner.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.publicArticles.records[0].content").value(publicMarkdown));
+        assertEquals("![配图](/" + asset.getPath() + ")", articles.selectOneById(article.getId()).getContent());
+        String keyword = "alias" + UUID.randomUUID().toString().replace("-", "");
+        articles.update(Article.create().setId(article.getId()).setTitle(keyword)
+                .setContent("字".repeat(150) + " ![配图](/" + asset.getPath() + ")"));
+        var search = mvc.perform(get("/search").param("q", keyword).param("type", "article"))
+                .andExpect(status().isOk()).andReturn();
+        String excerpt = json.readTree(search.getResponse().getContentAsString())
+                .at("/data/page/records/0/excerpt").asText();
+        assertFalse(excerpt.contains(owner.getNid()));
+        assertTrue(excerpt.contains("/upload/public-image"));
         articles.update(Article.create().setId(article.getId()).setStatus(0));
         mvc.perform(get("/" + asset.getPath())).andExpect(status().isNotFound());
+        mvc.perform(get(alias)).andExpect(status().isNotFound());
+        mvc.perform(head(alias)).andExpect(status().isNotFound());
     }
     @Test void libraryAndDeletionAreIsolatedByOwner() throws Exception {
         User owner = user(3L), stranger = user(3L); MediaAsset asset = upload(owner);

@@ -81,7 +81,7 @@ public class UserFollowServiceImpl implements UserFollowService {
         if (keyword != null && !keyword.isBlank()) {
             String term = keyword.strip();
             if (term.length() > 50) throw new BusinessException(COMMUNITY_KEYWORD_TOO_LONG);
-            query.and(USER.USERNAME.like(term).or(USER.NID.like(term)));
+            query.and(USER.USERNAME.like(term));
         }
         return pageUsers(query.orderBy(USER.CREATE_TIME.desc(), USER.ID.desc()), current, size);
     }
@@ -109,7 +109,8 @@ public class UserFollowServiceImpl implements UserFollowService {
                     .and(USER_FOLLOW.FOLLOWER_ID.in(ids))).stream().map(UserFollow::getFollowerId).collect(Collectors.toSet());
         }
         Set<Long> followingIds = outgoing, followerIds = incoming;
-        return page.map(user -> new CommunityUserVO(user.getId(), user.getNid(), user.getUsername(), user.getAvatar(),
+        return page.map(user -> new CommunityUserVO(user.getId(), user.getUsername(),
+                PublicUserVO.avatarUrl(user.getId(), user.getAvatar()),
                 followingIds.contains(user.getId()), followerIds.contains(user.getId()), viewer.equals(user.getId()),
                 !viewer.equals(user.getId()) && UserStatus.NORMAL.matches(user.getStatus())));
     }

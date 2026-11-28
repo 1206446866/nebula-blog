@@ -244,6 +244,8 @@ class PublicationAndSearchIntegrationTest extends JwtIntegrationTestSupport {
         mvc.perform(get("/search").param("q", owner.getNid()).param("type", "user"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.page.totalRow").value(0));
         mvc.perform(get("/search").header("Authorization", auth(owner)).param("q", owner.getNid()).param("type", "user"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.page.totalRow").value(0));
+        mvc.perform(get("/search").header("Authorization", auth(manager)).param("q", owner.getNid()).param("type", "user"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.page.records[0].excerpt").value(owner.getNid()));
     }
 

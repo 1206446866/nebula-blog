@@ -34,7 +34,8 @@ class UserProfileFacadeTest {
     private final ArticleService articles = mock(ArticleService.class);
     private final CommentService comments = mock(CommentService.class);
     private final LoginLogService logs = mock(LoginLogService.class);
-    private final UserProfileFacade facade = new UserProfileFacade(users, roles, articles, comments, logs, Runnable::run);
+    private final UserProfileFacade facade = new UserProfileFacade(users, roles, articles, comments, logs,
+            mock(com.nebula.media.service.MediaService.class), Runnable::run);
     private ProfileQueryDto query;
 
     @BeforeEach

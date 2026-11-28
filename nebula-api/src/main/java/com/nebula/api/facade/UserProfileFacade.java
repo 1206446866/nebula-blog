@@ -14,6 +14,7 @@ import com.nebula.common.constant.ArticleStatus;
 import com.nebula.common.exception.BusinessException;
 import com.nebula.common.security.LoginUser;
 import com.nebula.common.util.SecurityUtils;
+import com.nebula.media.service.MediaService;
 import com.nebula.role.service.RoleService;
 import com.nebula.user.entity.User;
 import com.nebula.user.service.UserService;
@@ -38,17 +39,19 @@ public class UserProfileFacade {
     private final ArticleService articleService;
     private final CommentService commentService;
     private final LoginLogService loginLogService;
+    private final MediaService mediaService;
     private final Executor profileExecutor;
 
     public UserProfileFacade(UserService userService, RoleService roleService,
                              ArticleService articleService, CommentService commentService,
-                             LoginLogService loginLogService,
+                             LoginLogService loginLogService, MediaService mediaService,
                              @Qualifier("profileExecutor") Executor profileExecutor) {
         this.userService = userService;
         this.roleService = roleService;
         this.articleService = articleService;
         this.commentService = commentService;
         this.loginLogService = loginLogService;
+        this.mediaService = mediaService;
         this.profileExecutor = profileExecutor;
     }
 
@@ -107,11 +110,14 @@ public class UserProfileFacade {
 
         Map<Long, Long> commentCounts = commentService.getCountByArticleIds(
                 publicPage.getRecords().stream().map(Article::getId).toList());
+        var imageIds = mediaService.publicArticleImageIds(publicPage.getRecords().stream().map(Article::getContent).toList());
         Page<UserProfileArticleVO> publicArticles = publicPage.map(article -> {
-            var value = toArticleVO(article).setComments(commentCounts.getOrDefault(article.getId(), 0L));
+            var value = toArticleVO(article, MediaService.publicArticleContent(article.getContent(), imageIds))
+                    .setComments(commentCounts.getOrDefault(article.getId(), 0L));
             return info == null ? value.setScheduledPublishAt(null).setScheduleError(null) : value;
         });
-        Page<UserProfileArticleVO> draftArticles = isSelf ? draftsFuture.join().map(this::toArticleVO) : null;
+        Page<UserProfileArticleVO> draftArticles = isSelf
+                ? draftsFuture.join().map(article -> toArticleVO(article, article.getContent())) : null;
 
         List<Long> commentedArticleIds = commentPage.getRecords().stream().map(Comment::getArticleId).distinct().toList();
         Map<Long, String> titles = commentedArticleIds.isEmpty() ? Map.of()
@@ -132,9 +138,8 @@ public class UserProfileFacade {
                         .map(log -> BeanUtil.copyProperties(log, UserProfileLoginLogVO.class)).toList());
     }
 
-    private UserProfileArticleVO toArticleVO(Article article) {
+    private UserProfileArticleVO toArticleVO(Article article, String content) {
         UserProfileArticleVO vo = BeanUtil.copyProperties(article, UserProfileArticleVO.class);
-        String content = article.getContent();
         vo.setContent(content != null && content.length() > 150 ? content.substring(0, 150) + "..." : content);
         return vo;
     }
