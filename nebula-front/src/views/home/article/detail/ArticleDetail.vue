@@ -49,6 +49,8 @@
 </template>
 
 <script setup lang="ts">
+import { watch } from 'vue'
+import { useRoute } from 'vue-router'
 import ArticleHero from './components/ArticleHero.vue'
 import ArticleContent from './components/ArticleContent.vue'
 import ArticleSidebar from './components/ArticleSidebar.vue'
@@ -68,6 +70,17 @@ const {
   currentTags,
   fetchArticle,
 } = useArticleDetail()
+const route = useRoute()
+
+watch(article, (entry) => {
+  if (route.name !== 'ArticleDetail') return
+  const published = entry?.status === 1
+  document.title = published ? `${entry.title} · Nebula Blog` : '文章详情 · Nebula Blog'
+  document.querySelector('meta[name="robots"]')?.setAttribute(
+    'content',
+    published ? 'index, follow' : 'noindex, follow',
+  )
+}, { immediate: true })
 </script>
 
 <style scoped>

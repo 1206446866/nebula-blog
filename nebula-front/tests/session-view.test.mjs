@@ -413,7 +413,7 @@ function setupComponent(relative, dependencies, props = {}) {
       vue: { ...vue, onBeforeUnmount: (callback) => cleanups.push(callback), onMounted: () => {} },
       ...dependencies,
     },
-    {},
+    { document: dom.window.document },
     new URL(relative, import.meta.url),
   ).default
   return {

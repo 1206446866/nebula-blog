@@ -58,6 +58,7 @@
 
         <div v-if="menuVisible" class="dropdown">
           <div class="item" @click="goProfile">个人主页</div>
+          <router-link to="/notifications" class="item" @click="menuVisible = false">站内通知</router-link>
           <router-link
             v-if="authStore.hasPermission('article:list')"
             to="/library"

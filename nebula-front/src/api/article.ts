@@ -110,11 +110,12 @@ export const scheduleArticleApi = (id: number, publishAt: string) =>
 export const cancelArticleScheduleApi = (id: number) =>
   request.delete<Result<boolean>>(`/articles/${id}/publication`)
 
-export const getPublishedArticlePageApi = (params: ArticlePageDTO, signal?: AbortSignal) => {
+export const getPublishedArticlePageApi = (params: ArticlePageDTO, signal?: AbortSignal, silentError = false) => {
   return request.get<Result<Page<ArticleVO>>>('/articles/published', {
     publicRead: true,
     params,
     signal,
+    silentError,
   })
 }
 
