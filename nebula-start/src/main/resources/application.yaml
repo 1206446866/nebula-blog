@@ -10,6 +10,12 @@ server:
     # 已拒绝的正文直接关闭连接，避免响应后继续吞读占用线程。
     max-swallow-size: 0B
 
+logging:
+  level:
+    # 写作素材及上游回复可能含有私人正文，关闭 HTTP 客户端的正文诊断日志。
+    org.springframework.web.client.DefaultRestClient: INFO
+    org.springframework.http.codec.json: INFO
+
 spring:
   servlet:
     multipart:

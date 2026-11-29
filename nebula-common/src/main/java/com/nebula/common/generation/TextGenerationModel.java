@@ -7,6 +7,14 @@ import java.util.function.Consumer;
 /** 业务层使用的文本生成接口，调用方负责判断素材是否可发给外部模型。 */
 public interface TextGenerationModel {
     /**
+     * 判断该实现是否会把明确授权的素材发送给外部服务。
+     * @return 外部提供方返回 true，本地实现返回 false
+     */
+    default boolean usesExternalService() {
+        return false;
+    }
+
+    /**
      * 生成一份完整回答。
      * @param request 有序消息与素材传输授权
      * @return 回答、结束原因及供应方提供的用量
@@ -27,6 +35,8 @@ public interface TextGenerationModel {
 
     enum Disclosure { LOCAL_ONLY, EXTERNAL_ALLOWED }
 
+    enum OutputFormat { TEXT, JSON_OBJECT }
+
     enum Finish { STOP, LENGTH }
 
     record Message(Role role, String text) {
@@ -40,13 +50,18 @@ public interface TextGenerationModel {
     }
 
     /** 默认仅限本地，显式允许外发前应确认资料传输授权。 */
-    record Request(List<Message> messages, Disclosure disclosure) {
+    record Request(List<Message> messages, Disclosure disclosure, OutputFormat format) {
         public Request(List<Message> messages) {
-            this(messages, Disclosure.LOCAL_ONLY);
+            this(messages, Disclosure.LOCAL_ONLY, OutputFormat.TEXT);
+        }
+
+        public Request(List<Message> messages, Disclosure disclosure) {
+            this(messages, disclosure, OutputFormat.TEXT);
         }
 
         public Request {
             Objects.requireNonNull(disclosure, "素材传输授权不能为空");
+            Objects.requireNonNull(format, "输出格式不能为空");
             if (messages == null || messages.isEmpty() || messages.size() > 24) {
                 throw new IllegalArgumentException("每次需要 1 至 24 条消息");
             }
@@ -56,7 +71,9 @@ public interface TextGenerationModel {
         }
 
         @Override
-        public String toString() { return "Request[messages=" + messages.size() + ", disclosure=" + disclosure + "]"; }
+        public String toString() {
+            return "Request[messages=" + messages.size() + ", disclosure=" + disclosure + ", format=" + format + "]";
+        }
     }
 
     /** 缓存命中量可缺省，所有数字均使用供应方返回值。 */

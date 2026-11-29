@@ -12,4 +12,9 @@ public interface LoginUser extends UserDetails {
      */
     Long getUserId();
 
+    /** 返回服务端已验证的会话标识。未关联会话时为空。 */
+    default String getSessionId() {
+        return null;
+    }
+
 }

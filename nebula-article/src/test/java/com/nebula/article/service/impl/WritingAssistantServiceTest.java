@@ -6,6 +6,7 @@ import com.nebula.article.service.ArticleService;
 import com.nebula.article.service.WritingModel;
 import com.nebula.common.exception.BusinessException;
 import com.nebula.common.exception.ResourceLimitException;
+import com.nebula.tag.service.TagService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -22,7 +23,10 @@ import static org.mockito.Mockito.*;
 class WritingAssistantServiceTest {
     private final ArticleService articles = mock(ArticleService.class);
     private final WritingAssistantProperties properties = new WritingAssistantProperties();
-    private WritingAssistantServiceImpl assistant = new WritingAssistantServiceImpl(articles, new MockWritingModel(), properties);
+    private final RemoteWritingModel remote = mock(RemoteWritingModel.class);
+    private final TagService tags = mock(TagService.class);
+    private final WritingConsent consent = mock(WritingConsent.class);
+    private WritingAssistantServiceImpl assistant = new WritingAssistantServiceImpl(articles, new MockWritingModel(), properties, remote, tags, consent);
 
     @AfterEach
     void stop() {
@@ -35,6 +39,8 @@ class WritingAssistantServiceTest {
         assertEquals("并发学习｜实践笔记", assistant.suggest(request(Task.TITLE, body)).text());
         assertTrue(assistant.suggest(request(Task.SUMMARY, body)).text().contains("学习 Java 与 Redis。"));
         assertTrue(assistant.suggest(request(Task.OUTLINE, body)).text().contains("- 缘起\n- 实现"));
+        when(this.tags.existingNames(List.of("Java", "Redis", "Go", "Redis"))).thenReturn(List.of("Java", "Redis"));
+        when(this.tags.existingNames(List.of("Java", "Redis"))).thenReturn(List.of("Java", "Redis"));
         var tags = assistant.suggest(new WritingSuggestionRequest(null, Task.TAGS, "并发学习", body,
                 List.of("Java", "Redis", "Go", "Redis")));
         assertEquals(List.of("Java", "Redis"), tags.tags());
@@ -44,13 +50,14 @@ class WritingAssistantServiceTest {
         assertEquals("接着，检查连接。", assistant.suggest(request(Task.POLISH, "然后呢，检查连接。")).text());
         assertTrue(assistant.suggest(request(Task.EXPAND, "检查连接。")).text().startsWith("检查连接。\n\n"));
         verifyNoInteractions(articles);
+        verifyNoInteractions(remote);
     }
 
     @Test
     void selectionOnlyReachesModelAndInvalidSelectionIsRejected() throws Exception {
         WritingModel model = mock(WritingModel.class);
         assistant.stop();
-        assistant = new WritingAssistantServiceImpl(articles, model, properties);
+        assistant = new WritingAssistantServiceImpl(articles, model, properties, remote, tags, consent);
         when(model.generate(anyString(), any())).thenReturn(new WritingModel.Output("建议", List.of()));
         assertThrows(BusinessException.class, () -> assistant.suggest(request(Task.POLISH, " \n")));
         var expectedInput = ArgumentCaptor.forClass(WritingModel.Input.class);
@@ -67,18 +74,24 @@ class WritingAssistantServiceTest {
     void deniedArticleDoesNotInvokeModel() {
         WritingModel model = mock(WritingModel.class);
         assistant.stop();
-        assistant = new WritingAssistantServiceImpl(articles, model, properties);
+        assistant = new WritingAssistantServiceImpl(articles, model, properties, remote, tags, consent);
         when(articles.getArticleForEdit(8L)).thenThrow(new AccessDeniedException("无权编辑"));
         assertThrows(AccessDeniedException.class,
                 () -> assistant.suggest(new WritingSuggestionRequest(8L, Task.TITLE, "标题", "正文", null)));
         verifyNoInteractions(model);
+        assertThrows(AccessDeniedException.class, () ->
+                assistant.suggest(new WritingSuggestionRequest(8L, Task.TITLE, "标题", "正文", null, true, null)));
+        assertThrows(AccessDeniedException.class, () -> assistant.preview(
+                new WritingSuggestionRequest(8L, Task.TITLE, "标题", "正文", null)));
+        verifyNoInteractions(consent);
+        verifyNoInteractions(remote);
     }
 
     @Test
     void timedOutCallIsInterruptedAndProviderFailureDoesNotLeakMaterial() throws Exception {
         WritingModel model = mock(WritingModel.class);
         assistant.stop();
-        assistant = new WritingAssistantServiceImpl(articles, model, properties);
+        assistant = new WritingAssistantServiceImpl(articles, model, properties, remote, tags, consent);
         properties.setTimeoutMillis(250);
         var interrupted = new CountDownLatch(1);
         when(model.generate(anyString(), any())).thenAnswer(call -> {

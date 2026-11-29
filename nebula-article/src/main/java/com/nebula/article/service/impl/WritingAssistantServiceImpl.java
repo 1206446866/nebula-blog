@@ -5,9 +5,12 @@ import com.nebula.article.dto.WritingSuggestionRequest.Task;
 import com.nebula.article.service.ArticleService;
 import com.nebula.article.service.WritingAssistantService;
 import com.nebula.article.service.WritingModel;
+import com.nebula.article.vo.WritingPreviewVO;
 import com.nebula.article.vo.WritingSuggestionVO;
 import com.nebula.common.exception.BusinessException;
 import com.nebula.common.exception.ResourceLimitException;
+import com.nebula.common.security.DatabaseReadBudget;
+import com.nebula.tag.service.TagService;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,6 +34,9 @@ public class WritingAssistantServiceImpl implements WritingAssistantService {
     private final ArticleService articles;
     private final WritingModel model;
     private final WritingAssistantProperties properties;
+    private final RemoteWritingModel remote;
+    private final TagService tagCatalog;
+    private final WritingConsent consent;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(
             0, 2, 30, TimeUnit.SECONDS, new SynchronousQueue<>(),
             task -> new Thread(task, "nebula-writing-assistant"));
@@ -41,24 +47,54 @@ public class WritingAssistantServiceImpl implements WritingAssistantService {
         WritingModel.Input input = prepare(request);
         int inputTokens = estimate(input.instruction()) + estimate(input.title()) + estimate(input.text())
                 + input.tags().stream().mapToInt(this::estimate).sum();
-        String modelName = properties.getModel();
+        boolean external = request.permitsExternalUse();
+        if (external) {
+            consent.confirm(request.previewId(), request.articleId(), input);
+        } else if (request.previewId() != null) {
+            throw new ResourceLimitException(400, 1, "请确认本次素材外发");
+        }
+        String provider = external ? "deepseek" : model.provider();
         long start = System.nanoTime();
         int outputTokens = 0;
         String status = "failed";
         try {
+            if (external) {
+                var output = remote.generate(input);
+                var tags = validatedTags(input, output.tags());
+                outputTokens = estimate(output.text()) + tags.stream().mapToInt(this::estimate).sum();
+                status = "success";
+                return new WritingSuggestionVO(provider, output.model(), output.text(), tags, inputTokens, outputTokens,
+                        output.titles(), output.usage());
+            }
+            String modelName = properties.getModel();
             WritingModel.Output output = invoke(modelName, input);
             String text = input.task() == Task.TAGS ? "" : output.text();
-            List<String> tags = input.task() == Task.TAGS
-                    ? output.tags().stream().filter(input.tags()::contains).distinct().limit(5).toList()
-                    : List.of();
+            List<String> tags = validatedTags(input, output.tags());
             outputTokens = estimate(text) + tags.stream().mapToInt(this::estimate).sum();
             status = "success";
-            return new WritingSuggestionVO(model.provider(), modelName, text, tags, inputTokens, outputTokens);
+            var titles = input.task() == Task.TITLE && !text.isBlank() ? List.of(text) : List.<String>of();
+            return new WritingSuggestionVO(provider, modelName, text, tags, inputTokens, outputTokens, titles, null);
         } finally {
             log.info("写作建议 provider={} task={} status={} estimatedInputTokens={} estimatedOutputTokens={} durationMs={}",
-                    model.provider(), input.task(), status, inputTokens, outputTokens,
+                    provider, input.task(), status, inputTokens, outputTokens,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
         }
+    }
+
+    @Override
+    public WritingPreviewVO preview(WritingSuggestionRequest request) {
+        if (request.articleId() != null) articles.getArticleForEdit(request.articleId());
+        if (!remoteAvailable()) throw new ResourceLimitException(503, 5, "DeepSeek 写作助手暂未开放");
+        WritingModel.Input input = prepare(request);
+        if (input.task() == Task.TAGS && input.tags().isEmpty()) {
+            throw new ResourceLimitException(400, 1, "没有可用的现有候选标签");
+        }
+        return new WritingPreviewVO(consent.preview(request.articleId(), input), input.title(), input.text(), input.tags());
+    }
+
+    @Override
+    public boolean remoteAvailable() {
+        return remote.available();
     }
 
     /** 校验各任务所需的素材。选区任务只将所选文字交给模型。 */
@@ -66,7 +102,7 @@ public class WritingAssistantServiceImpl implements WritingAssistantService {
         Task task = request.task();
         String text = request.text() == null ? "" : request.text();
         String title = request.title() == null ? "" : request.title().strip();
-        List<String> tags = request.tags() == null || task != Task.TAGS ? List.of() : List.copyOf(request.tags());
+        List<String> tags = request.tags() == null || task != Task.TAGS ? List.of() : existingTags(request.tags());
         if (task == Task.POLISH || task == Task.EXPAND) {
             title = "";
             if (text.isBlank()) throw new BusinessException(WRITING_SELECTION_REQUIRED);
@@ -74,6 +110,22 @@ public class WritingAssistantServiceImpl implements WritingAssistantService {
             throw new BusinessException(task == Task.SUMMARY ? WRITING_BODY_REQUIRED : WRITING_TOPIC_REQUIRED);
         }
         return new WritingModel.Input(task, task.instruction(), title, text, tags);
+    }
+
+    /** 结果必须在本次候选中，同时在返回时仍存在。 */
+    private List<String> validatedTags(WritingModel.Input input, List<String> returned) {
+        if (input.task() != Task.TAGS) return List.of();
+        return existingTags(returned.stream().filter(input.tags()::contains).distinct().limit(5).toList());
+    }
+
+    /** 有界读取真实标签，只在查询期间持有数据库读取预算。 */
+    private List<String> existingTags(List<String> names) {
+        if (names.isEmpty()) return List.of();
+        try (var budget = DatabaseReadBudget.open(2)) {
+            List<String> result = tagCatalog.existingNames(names);
+            DatabaseReadBudget.remainingSeconds();
+            return result;
+        }
     }
 
     /** 到期取消任务，无工作线程时立即拒绝，避免超时调用堆积。 */

@@ -123,8 +123,9 @@ docker compose -f D:\DockerData\nebula-docker\docker-compose.yml ps
 
 ## AI 写作与问答配置
 
-- 写作助手当前加载本地 Mock 模型，无需 API 密钥。默认模型标识为 `mock-writing-v1`，可通过 `nebula.writing-assistant.model` 设置显示标识。默认生成超时为 2000 毫秒，可通过 `nebula.writing-assistant.timeout-millis` 调整。
-- `nebula.resources.writing-assistant` 使用共享 Redis 请求窗口，默认每账号 12 次、每来源 IP 36 次，每实例最多并发 2 次，同一账号最多并发 1 次。日志保留任务、状态、耗时和估算 Token 计数，草稿素材与建议内容仅用于当前请求。
+- 写作助手默认使用本地 Mock，无需 API 密钥。默认模型标识为 `mock-writing-v1`，可通过 `nebula.writing-assistant.model` 设置显示标识。本地生成默认超时为 2000 毫秒，可通过 `nebula.writing-assistant.timeout-millis` 调整。
+- 按下方说明启用 DeepSeek 后，编辑器会出现「使用 DeepSeek」。每次发送前由本站核对素材并供作者确认；预览属于当前会话，两分钟内可确认一次。标题、摘要、大纲和标签任务可使用标题及正文片段，标签任务还可发送当前有效的候选标签。润色和扩写只发送已选文字。发送的请求不含站内账号信息和文章编号。
+- `nebula.resources.writing-assistant` 使用共享 Redis 请求窗口，默认每账号 12 次、每来源 IP 36 次，每实例最多并发 2 次，同一账号最多并发 1 次。远端生成还受下方的生成请求预算约束。写作日志保留任务、状态、耗时和估算 Token 计数；服务商返回实际用量时记录数值。浏览器停止等待后，已发送的上游请求仍可能产生用量。
 - 文章问答使用本地 Mock，浏览器通过 SSE 接收增量。问答使用 `nebula.resources.article-question` 独立预算，默认每窗口每账号 10 次、每来源 IP 30 次，每实例最多并发 2 次。每轮使用正文前 12000 个字符与最近 4 轮已完成提问作为素材。
 
 ## Python AI 辅助服务
@@ -186,9 +187,9 @@ python -m benchmarks.embedding --provider bge-onnx --model-dir "<模型目录>"
 
 ### 文本生成适配器
 
-生成适配器默认使用 `mock`，已有写作助手、文章问答和知识库回答继续使用各自的本地实现。适配器在启动时完成配置，业务接入前没有用户请求会调用外部生成服务。
+生成适配器默认使用 `mock`。启用 DeepSeek 时可在写作助手中逐次选择外部生成，文章问答和知识库回答继续在本地处理。
 
-进行后续授权联调时，可将 `NEBULA_GENERATION_PROVIDER` 设为 `deepseek`，并仅在 Java 进程环境中注入 `DEEPSEEK_API_KEY`。默认请求官方 Chat Completions 地址，Java 通过 Spring AI 2.1 的 DeepSeek 协议客户端处理非流式和流式响应。每次调用必须显式允许资料外发，默认仅允许本地处理。私人草稿和用户输入的外发规则应在接入对应功能前确认。
+经授权启用时，可将 `NEBULA_GENERATION_PROVIDER` 设为 `deepseek`，并仅在 Java 进程环境中注入 `DEEPSEEK_API_KEY`。默认请求官方 Chat Completions 地址，Java 通过 Spring AI 2.1 的 DeepSeek 协议客户端处理非流式和流式响应。默认仅允许本地处理，每次外部写作请求均需作者确认。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | ---: | --- |

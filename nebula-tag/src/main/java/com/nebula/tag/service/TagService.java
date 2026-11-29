@@ -32,6 +32,13 @@ public interface TagService extends IService<Tag> {
     List<TagVO> listTags();
 
     /**
+     * 在有界的候选中查询仍存在的同名标签，保留传入顺序并去重。
+     * @param candidates 调用方有权读取的候选名称，最多 20 项
+     * @return 未删除且与候选名称完全一致的标签
+     */
+    List<String> existingNames(List<String> candidates);
+
+    /**
      * 创建标签。
      *
      * @param dto 标签名称与说明

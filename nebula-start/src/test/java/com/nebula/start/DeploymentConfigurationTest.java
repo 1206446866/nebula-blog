@@ -61,6 +61,15 @@ class DeploymentConfigurationTest {
     }
 
     @Test
+    void writingPayloadLogsStayOffWithBroadDebugLogging() throws Exception {
+        application().withPropertyValues("logging.level.root=DEBUG").run(ctx -> {
+            assertNull(ctx.getStartupFailure());
+            assertEquals("INFO", ctx.getEnvironment().getProperty("logging.level.org.springframework.web.client.DefaultRestClient"));
+            assertEquals("INFO", ctx.getEnvironment().getProperty("logging.level.org.springframework.http.codec.json"));
+        });
+    }
+
+    @Test
     void environmentCredentialsOverrideTheLocalFiles() throws Exception {
         String password = "external-" + UUID.randomUUID();
         environment(application(), Map.of("NEBULA_DB_USERNAME", "deployment_fixture", "NEBULA_DB_PASSWORD", password))

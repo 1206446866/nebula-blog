@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 import static com.nebula.tag.entity.table.TagTableDef.TAG;
 
@@ -37,6 +38,15 @@ public class TagServiceImpl extends ServiceImpl<TagMapper, Tag> implements TagSe
     @Override
     public List<TagVO> listTags() {
         return listAs(QueryWrapper.create(), TagVO.class);
+    }
+
+    @Override
+    public List<String> existingNames(List<String> candidates) {
+        if (candidates.isEmpty()) return List.of();
+        if (candidates.size() > 20) throw new IllegalArgumentException("最多查询 20 个候选标签");
+        var found = mapper.selectListByQuery(QueryWrapper.create().select(TAG.NAME).where(TAG.NAME.in(candidates)))
+                .stream().map(Tag::getName).collect(Collectors.toSet());
+        return candidates.stream().filter(found::contains).distinct().toList();
     }
 
     @Override

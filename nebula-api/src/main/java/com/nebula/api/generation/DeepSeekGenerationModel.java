@@ -3,7 +3,9 @@ package com.nebula.api.generation;
 import com.nebula.common.generation.GenerationException;
 import com.nebula.common.generation.TextGenerationModel;
 import jakarta.annotation.PreDestroy;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.deepseek.api.DeepSeekApi;
+import org.springframework.ai.deepseek.api.ResponseFormat;
 import org.springframework.core.codec.CodecException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -36,6 +38,7 @@ import java.util.function.Consumer;
 import static com.nebula.common.generation.GenerationException.Kind.*;
 
 /** 使用 Spring AI 的原始 DeepSeek 协议适配，避免框架自动重试及提示词诊断日志。 */
+@Slf4j
 class DeepSeekGenerationModel implements TextGenerationModel {
     private static final int MAX_RESPONSE_BYTES = 512 * 1024;
     private static final int MAX_OUTPUT_LENGTH = 32_768;
@@ -82,6 +85,11 @@ class DeepSeekGenerationModel implements TextGenerationModel {
     }
 
     @Override
+    public boolean usesExternalService() {
+        return true;
+    }
+
+    @Override
     public Result generate(Request input) {
         var request = request(input, false);
         return execute(() -> {
@@ -116,9 +124,13 @@ class DeepSeekGenerationModel implements TextGenerationModel {
         if (request.disclosure() != Disclosure.EXTERNAL_ALLOWED) throw new GenerationException(LOCAL_ONLY);
         var messages = request.messages().stream().map(message -> new DeepSeekApi.ChatCompletionMessage(message.text(),
                 DeepSeekApi.ChatCompletionMessage.Role.valueOf(message.role().name()))).toList();
-        return DeepSeekApi.ChatCompletionRequest.builder().messages(messages).model(model).stream(stream)
+        var builder = DeepSeekApi.ChatCompletionRequest.builder().messages(messages).model(model).stream(stream)
                 .maxTokens(maxTokens).temperature(temperature)
-                .thinking(DeepSeekApi.ChatCompletionRequest.Thinking.DISABLED).build();
+                .thinking(DeepSeekApi.ChatCompletionRequest.Thinking.DISABLED);
+        if (request.format() == OutputFormat.JSON_OBJECT) {
+            builder.responseFormat(ResponseFormat.builder().type(ResponseFormat.Type.JSON_OBJECT).build());
+        }
+        return builder.build();
     }
 
     /** 统一限制调用并发和总时长，超时或取消后停止继续接收增量。 */
@@ -230,6 +242,10 @@ class DeepSeekGenerationModel implements TextGenerationModel {
 
     /** 校验完整正文，避免把空回复或中断流作为成功返回。 */
     private Result result(String text, Finish finish, Usage usage) {
+        if (usage != null) {
+            log.info("DeepSeek 返回用量 inputTokens={} outputTokens={} totalTokens={}",
+                    usage.inputTokens(), usage.outputTokens(), usage.totalTokens());
+        }
         if (text == null || text.isBlank() || text.length() > MAX_OUTPUT_LENGTH || finish == null) {
             throw new GenerationException(PROTOCOL);
         }

@@ -16,8 +16,12 @@ import com.nebula.article.service.ArticleService;
 import com.nebula.article.service.impl.ArticleQuestionServiceImpl;
 import com.nebula.article.service.impl.MockArticleQuestionModel;
 import com.nebula.article.service.impl.MockWritingModel;
+import com.nebula.article.service.impl.RemoteWritingModel;
+import com.nebula.tag.service.TagService;
 import com.nebula.article.service.impl.WritingAssistantProperties;
 import com.nebula.article.service.impl.WritingAssistantServiceImpl;
+import com.nebula.article.service.impl.WritingConsent;
+import com.nebula.common.redis.RedisService;
 import com.nebula.api.controller.ApiController;
 import com.nebula.api.controller.GlobalSearchController;
 import com.nebula.api.controller.KnowledgeQuestionController;
@@ -29,6 +33,7 @@ import com.nebula.api.service.GlobalSearchService;
 import com.nebula.api.facade.*;
 import com.nebula.common.config.CorsConfig;
 import com.nebula.common.exception.*;
+import com.nebula.common.generation.TextGenerationModel;
 import com.nebula.common.security.*;
 import com.nebula.common.util.ClientIpResolver;
 import com.nebula.role.service.*;
@@ -307,6 +312,57 @@ class RequestProtectionSecurityTest {
         verify(readAccess).requirePublishedArticle(72L);
     }
 
+    @Test void writingKeepsLocalDefaultAndRequiresPerRequestConsentAndTagPermission() throws Exception {
+        String path = "/article-writing-assistant";
+        var generation = context.getBean(TextGenerationModel.class);
+        when(generation.usesExternalService()).thenReturn(true);
+        when(generation.generate(any())).thenReturn(new TextGenerationModel.Result(
+                "{\"titles\":[\"正式建议\",\"第二个标题\"]}", "deepseek-fixture",
+                TextGenerationModel.Finish.STOP, new TextGenerationModel.Usage(10, 6, 16, null)));
+        mvc.perform(get(path + "/options")).andExpect(status().isUnauthorized());
+        mvc.perform(get(path + "/options").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.deepSeekAvailable").value(true));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json")
+                        .content("{\"task\":\"TITLE\",\"title\":\"待确认素材\",\"text\":\"\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.provider").value("mock"));
+        verify(generation, never()).generate(any());
+        String body = "{\"task\":\"TITLE\",\"title\":\"待确认素材\",\"text\":\"\"}";
+        String confirmation = body.substring(0, body.length() - 1) + ",\"externalConsent\":true";
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(confirmation + "}"))
+                .andExpect(status().isConflict());
+        mvc.perform(post(path + "/preview").contentType("application/json").content(body))
+                .andExpect(status().isUnauthorized());
+        var preview = mvc.perform(post(path + "/preview").header("Authorization", "Bearer " + token)
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.title").value("待确认素材")).andReturn();
+        String id = context.getBean(ObjectMapper.class).readTree(preview.getResponse().getContentAsByteArray())
+                .path("data").path("previewId").textValue();
+        String confirmed = confirmation + ",\"previewId\":\"" + id + "\"}";
+        for (String changed : List.of(confirmed.replace("待确认素材", "已改素材"),
+                confirmed.replace("TITLE", "OUTLINE"), confirmed.replace("true", "false"))) {
+            mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(changed))
+                    .andExpect(status().is4xxClientError());
+        }
+        String otherSession = jwt.createToken(user);
+        mvc.perform(post(path).header("Authorization", "Bearer " + otherSession).contentType("application/json").content(confirmed))
+                .andExpect(status().isConflict());
+        verify(generation, never()).generate(any());
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(confirmed))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.provider").value("deepseek"))
+                .andExpect(jsonPath("$.data.titles[1]").value("第二个标题"))
+                .andExpect(jsonPath("$.data.usage.totalTokens").value(16));
+        verify(generation).generate(argThat(input -> input.disclosure() == TextGenerationModel.Disclosure.EXTERNAL_ALLOWED));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(confirmed))
+                .andExpect(status().isConflict());
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json")
+                        .content("{\"task\":\"TAGS\",\"title\":\"待确认素材\",\"tags\":[\"Java\"],\"externalConsent\":true}"))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(context.getBean(TagService.class));
+        verify(generation, times(1)).generate(any());
+    }
+
     @Test void knowledgeQuestionSharesQuotaAndReturnsBoundedDistinctCurrentSources() throws Exception {
         var articles = context.getBean(ArticleReadAccess.class);
         var search = context.getBean(KnowledgeSearchService.class);
@@ -381,7 +437,7 @@ class RequestProtectionSecurityTest {
     @EnableWebMvc @EnableWebSecurity
     @Import({SecurityConfig.class, CorsConfig.class, AuthController.class, ArticleController.class, ApiController.class, GlobalSearchController.class,
             GlobalExceptionHandler.class, WritingAssistantController.class, WritingAssistantServiceImpl.class,
-            MockWritingModel.class, WritingAssistantProperties.class, ArticleQuestionController.class,
+            MockWritingModel.class, WritingAssistantProperties.class, WritingConsent.class, RemoteWritingModel.class, ArticleQuestionController.class,
             ArticleQuestionServiceImpl.class, MockArticleQuestionModel.class, ResourceLimitProperties.class,
             KnowledgeQuestionController.class, KnowledgeQuestionServiceImpl.class, MockKnowledgeAnswerModel.class})
     static class Config {
@@ -391,6 +447,18 @@ class RequestProtectionSecurityTest {
         @Bean RequestAdmissionGuard admission(RequestProtectionProperties limits) { return new RequestAdmissionGuard(limits); }
         @Bean ClientIpResolver ips() { return new ClientIpResolver(List.of()); }
         @Bean ResourceGuard resources() { return mock(ResourceGuard.class); }
+        @Bean org.springframework.data.redis.core.RedisTemplate<?, ?> redisTemplate() {
+            return mock(org.springframework.data.redis.core.RedisTemplate.class);
+        }
+        @Bean RedisService writingRedis() {
+            var redis = mock(RedisService.class);
+            var stored = new ConcurrentHashMap<String, Object>();
+            when(redis.setIfAbsent(anyString(), any(), eq(120L), eq(TimeUnit.SECONDS))).thenAnswer(args ->
+                    stored.putIfAbsent(args.getArgument(0, String.class), args.getArgument(1, Object.class)) == null);
+            when(redis.deleteIfValue(anyString(), any())).thenAnswer(args ->
+                    stored.remove(args.getArgument(0, String.class), args.getArgument(1, Object.class)));
+            return redis;
+        }
         @Bean UserMapper users() { return mock(UserMapper.class); }
         @Bean RoleService roles() { return mock(RoleService.class); }
         @Bean PermissionService permissions() { return mock(PermissionService.class); }
@@ -406,6 +474,8 @@ class RequestProtectionSecurityTest {
         @Bean AuthAbuseProtection abuse() { return mock(AuthAbuseProtection.class); }
         @Bean ArticleService articles() { return mock(ArticleService.class); }
         @Bean ArticleReadAccess articleReadAccess() { return mock(ArticleReadAccess.class); }
+        @Bean TagService tagCatalog() { return mock(TagService.class); }
+        @Bean TextGenerationModel textGenerationModel() { return mock(TextGenerationModel.class); }
         @Bean GlobalSearchService search() { return mock(GlobalSearchService.class); }
         @Bean KnowledgeSearchService knowledgeSearch() { return mock(KnowledgeSearchService.class); }
         @Bean UserProfileFacade profiles() { return mock(UserProfileFacade.class); }
