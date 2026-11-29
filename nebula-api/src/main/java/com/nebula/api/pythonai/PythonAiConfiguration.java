@@ -1,6 +1,7 @@
 package com.nebula.api.pythonai;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nebula.article.service.ArticleReadAccess;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -22,5 +23,10 @@ public class PythonAiConfiguration {
             throw new IllegalStateException("请为 Java 辅助客户端设置有效的共享凭据");
         }
         return new PythonAiClient(properties, json);
+    }
+
+    @Bean
+    ArticleKnowledgeService articleKnowledgeService(ArticleReadAccess articles, PythonAiService python) {
+        return new ArticleKnowledgeServiceImpl(articles, python);
     }
 }

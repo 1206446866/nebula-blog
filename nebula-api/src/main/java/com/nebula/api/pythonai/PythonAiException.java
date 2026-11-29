@@ -17,6 +17,7 @@ public class PythonAiException extends RuntimeException {
         UNAVAILABLE("Python 辅助服务暂时不可用"),
         AUTHENTICATION("Python 辅助服务身份验证失败"),
         REJECTED("Python 辅助服务拒绝了请求"),
+        STALE_CONTENT("文章正文版本已变化，请重新处理"),
         INVALID_RESPONSE("Python 辅助服务响应无效");
 
         private final String message;

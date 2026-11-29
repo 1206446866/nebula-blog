@@ -1,6 +1,8 @@
 package com.nebula.api.pythonai;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nebula.article.entity.Article;
+import com.nebula.article.service.ArticleReadAccess;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -16,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static com.nebula.api.pythonai.PythonAiException.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class PythonAiClientTest {
     private static final String TOKEN = "nebula_fixture_token_" + "x".repeat(32);
@@ -88,10 +91,44 @@ class PythonAiClientTest {
                 assertFalse(denied.getMessage().contains("fixture-private-body"));
                 status.set(200);
                 assertEquals(INVALID_RESPONSE, assertThrows(PythonAiException.class, service::health).getKind());
+                body.set("x".repeat(65_537));
+                assertEquals(INVALID_RESPONSE, assertThrows(PythonAiException.class, service::health).getKind());
                 status.set(503);
                 assertEquals(UNAVAILABLE, assertThrows(PythonAiException.class, service::health).getKind());
                 server.stop(0);
                 assertEquals(UNAVAILABLE, assertThrows(PythonAiException.class, service::health).getKind());
+            });
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void verifiesDocumentVersionAndOrderedSourceRanges() throws IOException {
+        String source = "# 缓存\r\n\r\n这里是正文。";
+        var input = MarkdownKnowledge.Request.forArticle(42, source, 900, 120);
+        var doc = new MarkdownKnowledge.Document(42, input.contentVersion(), MarkdownKnowledge.PROCESSING_VERSION,
+                900, 120, java.util.List.of(new MarkdownKnowledge.Chunk(0, "text", java.util.List.of("缓存"),
+                "缓存\n\n这里是正文。", 1, 3, false)));
+        var codec = new ObjectMapper();
+        var requestText = new AtomicReference<String>();
+        var status = new AtomicInteger(200);
+        var body = new AtomicReference<>(codec.writeValueAsString(doc));
+        HttpServer server = server();
+        server.createContext("/internal/knowledge/chunk", exchange -> {
+            requestText.set(codec.readTree(exchange.getRequestBody()).path("markdown").asText());
+            send(exchange, status.get(), body.get());
+        });
+        server.start();
+        try {
+            client(server.getAddress().getPort(), 1500, TOKEN).run(context -> {
+                var service = context.getBean(PythonAiService.class);
+                assertEquals(doc, service.chunkMarkdown(input));
+                assertEquals(source, requestText.get());
+                body.set(body.get().replace("\"endLine\":3", "\"endLine\":4"));
+                assertEquals(INVALID_RESPONSE, assertThrows(PythonAiException.class, () -> service.chunkMarkdown(input)).getKind());
+                status.set(409);
+                assertEquals(STALE_CONTENT, assertThrows(PythonAiException.class, () -> service.chunkMarkdown(input)).getKind());
             });
         } finally {
             server.stop(0);
@@ -139,12 +176,26 @@ class PythonAiClientTest {
             assertEquals("nebula-ai-python", service.health().service());
             assertEquals(new PythonAiService.NormalizedText("mock", "星云 博客\n\nCafé 😀", 13),
                     service.normalize(" 星云\t博客\r\n\r\n\r\n Cafe\u0301 😀 "));
+            var articles = context.getBean(ArticleReadAccess.class);
+            String markdown = "# 实践\r\n\r\n```java\r\n  int counter = 1;\r\n```\r\n";
+            when(articles.requirePublishedArticle(42)).thenReturn(Article.create().setContent(markdown).setEditVersion(2L));
+            var document = context.getBean(ArticleKnowledgeService.class).preparePublishedArticle(42, 900, 120);
+            assertEquals(MarkdownKnowledge.Request.forArticle(42, markdown, 900, 120).contentVersion(), document.contentVersion());
+            assertEquals("code", document.chunks().get(1).kind());
+            assertEquals(java.util.List.of("实践"), document.chunks().get(1).headings());
+            assertEquals("```java\n  int counter = 1;\n```", document.chunks().get(1).text());
+            verify(articles, times(2)).requirePublishedArticle(42L);
+            String largeMarkdown = "知识".repeat(35_000);
+            var larger = service.chunkMarkdown(MarkdownKnowledge.Request.forArticle(43, largeMarkdown, 900, 120));
+            assertTrue(larger.chunks().size() > 70);
+            assertEquals(900, larger.chunks().get(0).text().codePointCount(0, larger.chunks().get(0).text().length()));
         });
     }
 
     private static ApplicationContextRunner runner() {
         return new ApplicationContextRunner().withUserConfiguration(PythonAiConfiguration.class)
-                .withBean(ObjectMapper.class, ObjectMapper::new);
+                .withBean(ObjectMapper.class, ObjectMapper::new)
+                .withBean(ArticleReadAccess.class, () -> mock(ArticleReadAccess.class));
     }
 
     private static ApplicationContextRunner client(int port, int timeoutMillis, String token) {

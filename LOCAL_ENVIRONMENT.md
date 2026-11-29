@@ -149,6 +149,8 @@ finally { Pop-Location }
 - 健康检查与文本整理分别使用 `GET /internal/health` 和 `POST /internal/text/normalize`，均需携带服务凭据。写作助手与文章问答继续使用 Java 内的 Mock。
 - Python 已运行时，在 Java 测试进程设置 `NEBULA_PYTHON_AI_LIVE_TEST=1`，可用 `mvn -pl nebula-api -am -Dtest=PythonAiClientTest -Dsurefire.failIfNoSpecifiedTests=false test` 执行真实联调及 Java 客户端回归测试。
 
+内部接口 `POST /internal/knowledge/chunk` 接收已发布文章的原始 Markdown、UTF-8 正文 SHA-256 和切分参数，同时返回处理版本、标题路径及从 1 开始的原文行范围。正文最多 12 万个 Unicode 码点，每次最多返回 512 片。Python 接口默认片长 900、重叠 120。正文片长可设为 256 至 4096，重叠最多 512 且不超过片长的一半。超出目标片长的完整代码块用 `oversized` 标记。Java 通过 `ArticleKnowledgeService` 读取并在返回前再次核对已发布正文。
+
 ## 定时发布配置
 
 - 新环境需先通过MyBatis-Flex使用迁移账号执行 `database/migrations/20261023_article_publication.sql`，为文章新增计划时间、安排者、暂停原因及查询索引；已有字段时不要重复执行 `ALTER TABLE`。

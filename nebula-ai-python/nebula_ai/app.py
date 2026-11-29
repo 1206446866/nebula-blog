@@ -1,4 +1,5 @@
 import os
+from hashlib import sha256
 import re
 import secrets
 import unicodedata
@@ -9,6 +10,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
+
+from nebula_ai.knowledge import ChunkLimitExceeded, KnowledgeDocument, MarkdownRequest, build_document
 
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
 
@@ -88,5 +91,15 @@ def create_app() -> FastAPI:
         lines = [" ".join(line.split()) for line in text.split("\n")]
         result = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
         return TextResponse(text=result, characterCount=len(result))
+
+    @app.post("/internal/knowledge/chunk")
+    def chunk_document(request: MarkdownRequest) -> KnowledgeDocument:
+        """校验原始 Markdown 版本，生成可重复的知识片段。"""
+        if sha256(request.markdown.encode("utf-8")).hexdigest() != request.contentVersion:
+            raise HTTPException(status_code=409, detail="文章正文版本不匹配")
+        try:
+            return build_document(request)
+        except ChunkLimitExceeded as failure:
+            raise HTTPException(status_code=422, detail="文档片段过多，请提高切分长度或缩短正文") from failure
 
     return app
