@@ -1,6 +1,7 @@
 package com.nebula.api.search;
 
 import com.nebula.api.pythonai.ArticleKnowledgeService;
+import com.nebula.api.pythonai.EmbeddingProfile;
 import com.nebula.api.pythonai.MarkdownKnowledge;
 import com.nebula.api.pythonai.PythonAiService;
 import com.nebula.article.entity.Article;
@@ -27,7 +28,7 @@ class KnowledgeSearchServiceTest {
     private final PythonAiService python = mock(PythonAiService.class);
     private final ArticleReadAccess articles = mock(ArticleReadAccess.class);
     private final KnowledgeSyncStore tasks = mock(KnowledgeSyncStore.class);
-    private final KnowledgeSearchServiceImpl service = new KnowledgeSearchServiceImpl(store, knowledge, python, articles, tasks);
+    private final KnowledgeSearchServiceImpl service = new KnowledgeSearchServiceImpl(store, knowledge, python, articles, tasks, EmbeddingProfile.MOCK);
 
     @Test
     void writesStableChunkIdsInEmbeddingOrderAcrossBatches() {
@@ -77,7 +78,7 @@ class KnowledgeSearchServiceTest {
 
     @Test
     void returnsOnlyCurrentPublishedHitsInRankedOrder() {
-        when(python.embed(List.of("缓存"))).thenReturn(batch(List.of(vector(0))));
+        when(python.embedQuery("缓存")).thenReturn(batch(List.of(vector(0))));
         when(store.nearest(vector(0), 2)).thenReturn(List.of(
                 candidate(1L, "已撤回", 1), candidate(2L, "已编辑的旧版本", 0.99),
                 candidate(3L, "有效正文", 0.9), candidate(4L, "有效补充", 0.8),
@@ -90,7 +91,7 @@ class KnowledgeSearchServiceTest {
 
     @Test
     void rejectsUnrelatedModelBeforeContactingElastic() {
-        when(python.embed(List.of("缓存"))).thenReturn(new PythonAiService.EmbeddingBatch(
+        when(python.embedQuery("缓存")).thenReturn(new PythonAiService.EmbeddingBatch(
                 "mock", "other-model", EMBEDDING_DIMENSIONS, List.of(vector(0))));
         assertThrows(IllegalStateException.class, () -> service.search("缓存", 2));
         verifyNoInteractions(store, articles);
@@ -141,13 +142,34 @@ class KnowledgeSearchServiceTest {
     @Test
     void evenIdenticalTextMustMatchTheAppliedGenerationAndIsReturnedOnlyOnce() {
         String source = "相同正文";
-        when(python.embed(List.of(source))).thenReturn(batch(List.of(vector(0))));
+        when(python.embedQuery(source)).thenReturn(batch(List.of(vector(0))));
         when(articles.publishedKnowledgeSources(Set.of(42L))).thenReturn(List.of(article(42, source)));
         when(store.nearest(vector(0), 2)).thenReturn(List.of(candidate(42L, source, 1, 7),
                 candidate(42L, source, 0.9, 8), candidate(42L, source, 0.8, 8)));
         when(tasks.applied(Set.of(42L))).thenReturn(Map.of(), Map.of(42L, 8L));
         assertTrue(service.search(source, 2).isEmpty());
         assertEquals(1, service.search(source, 2).size());
+    }
+
+    @Test
+    void independentProfilesCannotShareIndexNamespaces() {
+        String mock = EmbeddingProfile.MOCK.indexName(null);
+        String real = EmbeddingProfile.BGE.indexName(null);
+        assertEquals("nebula-search-knowledge-mock-v1", mock);
+        assertEquals(real + "-012345abcdef", EmbeddingProfile.BGE.indexName(real + "-012345abcdef"));
+        assertThrows(IllegalArgumentException.class, () -> EmbeddingProfile.BGE.indexName(mock));
+        assertThrows(IllegalArgumentException.class, () -> EmbeddingProfile.MOCK.indexName(real));
+    }
+
+    @Test
+    void refusesWrongDimensionsAndDocumentModelBeforeCallingElastic() {
+        var gateway = mock(ElasticsearchGateway.class);
+        var real = new KnowledgeVectorStore(gateway, null, EmbeddingProfile.BGE);
+        assertThrows(IllegalArgumentException.class, () -> real.nearest(vector(0), 3));
+        var mockChunk = new KnowledgeVectorStore.IndexedChunk(42, "version", "id", 0, "正文",
+                List.of(), 1, 1, EMBEDDING_MODEL, 1, vector(0), 0);
+        assertThrows(IllegalArgumentException.class, () -> real.write(List.of(mockChunk)));
+        verifyNoInteractions(gateway);
     }
 
     private KnowledgeVectorStore.Candidate candidate(long id, String content, double score) {

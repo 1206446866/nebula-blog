@@ -34,13 +34,31 @@ public interface PythonAiService {
     MarkdownKnowledge.Document chunkMarkdown(MarkdownKnowledge.Request request);
 
     /**
-     * 批量向量化已确认可传递的文章片段或检索文本，返回顺序与输入一致。
+     * 批量向量化已确认可传递的文章片段，返回顺序与输入一致。
      * @param texts 1 至 16 段非空文本，合计最多 36 万个 Unicode 码点
-     * @return 带模型标识的 128 维 Mock 单位向量
+     * @return 带模型标识和维数的单位向量
      * @throws IllegalArgumentException 输入违反批量约束时
      * @throws PythonAiException 服务不可用或返回不兼容向量时
      */
     EmbeddingBatch embed(List<String> texts);
+
+    /**
+     * 向量化一个检索文本，模型可按查询用途应用专用输入格式。
+     * @param query 非空的检索文本
+     * @return 当前模型在同一检索空间的单条单位向量批次
+     * @throws PythonAiException 服务不可用或响应不兼容时
+     */
+    default EmbeddingBatch embedQuery(String query) {
+        return embed(List.of(query));
+    }
+
+    /**
+     * 获取客户端配置的向量模型，用于设置索引命名空间和输出形状。
+     * @return 当前配置的模型预设
+     */
+    default EmbeddingProfile embeddingProfile() {
+        return EmbeddingProfile.MOCK;
+    }
 
     record Health(String status, String service) {}
 

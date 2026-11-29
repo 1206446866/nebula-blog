@@ -19,4 +19,5 @@ class PythonAiProperties {
     private int timeoutMillis = 1500;
 
     private String token;
+    private String embeddingProvider = "mock";
 }

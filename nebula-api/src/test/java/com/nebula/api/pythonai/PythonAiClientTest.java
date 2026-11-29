@@ -210,6 +210,40 @@ class PythonAiClientTest {
     }
 
     @Test
+    void realModelUsesQueryPurposeAndRejectsMockResponse() throws IOException {
+        var codec = new ObjectMapper();
+        var registered = new ArrayList<>(Collections.nCopies(512, 0.0));
+        registered.set(0, 1.0);
+        var valid = new PythonAiService.EmbeddingBatch("bge-onnx", "bge-small-zh-v1.5-onnx-int8-v1", 512,
+                List.of(registered));
+        var body = new AtomicReference<>(codec.writeValueAsString(valid));
+        var received = new AtomicReference<com.fasterxml.jackson.databind.JsonNode>();
+        var settings = new PythonAiProperties();
+        settings.setToken(TOKEN);
+        settings.setEmbeddingProvider("bge-onnx");
+        HttpServer server = server();
+        server.createContext("/internal/embedding", exchange -> {
+            received.set(codec.readTree(exchange.getRequestBody()));
+            send(exchange, 200, body.get());
+        });
+        server.start();
+        try {
+            settings.setPort(server.getAddress().getPort());
+            var service = new PythonAiClient(settings, codec);
+            assertEquals(EmbeddingProfile.BGE, service.embeddingProfile());
+            assertEquals(valid, service.embedQuery("怎样阻止缓存同时失效？"));
+            assertEquals("query", received.get().path("purpose").textValue());
+            assertEquals(valid, service.embed(List.of("缓存雪崩")));
+            assertTrue(received.get().path("purpose").isMissingNode());
+            body.set(body.get().replace("bge-onnx", "mock"));
+            assertEquals(INVALID_RESPONSE, assertThrows(PythonAiException.class,
+                    () -> service.embedQuery("缓存")).getKind());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "NEBULA_PYTHON_AI_LIVE_TEST", matches = "1")
     void callsRunningFastApiService() {
         int port = Integer.parseInt(System.getenv().getOrDefault("NEBULA_PYTHON_AI_PORT", "8095"));

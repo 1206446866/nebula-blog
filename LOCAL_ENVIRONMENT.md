@@ -151,14 +151,30 @@ finally { Pop-Location }
 
 内部接口 `POST /internal/knowledge/chunk` 接收已发布文章的原始 Markdown、UTF-8 正文 SHA-256 和切分参数，同时返回处理版本、标题路径及从 1 开始的原文行范围。正文最多 12 万个 Unicode 码点，每次最多返回 512 片。Python 接口默认片长 900、重叠 120。正文片长可设为 256 至 4096，重叠最多 512 且不超过片长的一半。超出目标片长的完整代码块用 `oversized` 标记。Java 通过 `ArticleKnowledgeService` 读取并在返回前再次核对已发布正文。
 
-内部接口 `POST /internal/embedding` 接收 `texts` 数组，每批 1 至 16 段非空文本，合计最多 36 万个 Unicode 码点。当前模型标识为 `mock-feature-hash-v1`。同一输入得到相同的 128 维单位向量，返回顺序与请求相同。Java 通过 `PythonAiService.embed` 调用并校验模型、数量、维数和归一化结果。该 Mock 用于验证向量处理流程，语义检索效果由后续真实模型验收。
+内部接口 `POST /internal/embedding` 接收 `texts` 数组，每批 1 至 16 段非空文本，合计最多 36 万个 Unicode 码点。`purpose` 默认为 `document`，检索时 Java 使用 `query` 请求真实模型，BGE 会给查询添加检索指令。Java 校验供应方、模型版本、数量、维数和归一化结果。
 
-知识向量检索联调时，同时设置 `NEBULA_PYTHON_AI_ENABLED=true` 和 `NEBULA_KNOWLEDGE_ENABLED=true`。Java 复用现有 ES 连接，首次写入时创建独立索引 `nebula-search-knowledge-mock-v1`。测试可用 `NEBULA_KNOWLEDGE_INDEX` 指定带 12 位小写十六进制后缀的独立索引。ES 账号需要该索引的读写及映射管理权限。
+知识向量检索联调时，同时设置 `NEBULA_PYTHON_AI_ENABLED=true` 和 `NEBULA_KNOWLEDGE_ENABLED=true`。Java 复用现有 ES 连接，并根据模型在首次写入时创建独立索引。测试可用 `NEBULA_KNOWLEDGE_INDEX` 指定该模型索引名加 12 位小写十六进制后缀。ES 账号需要目标索引的读写及映射管理权限。
 
 - `KnowledgeSearchService.search` 按余弦相似度检索，最多返回 20 片。Java 回查发布状态、正文版本和已经确认的同步代次，候选失效时可能少于请求数量。
 - 启用自动同步前，用 Java 17 和项目运行类路径执行 `java -Dfile.encoding=UTF-8 -cp "<项目运行类路径>" scripts/ApplySearchMigration.java nebula_blog knowledge`。迁移安装知识任务表及文章事务触发器，并把已有已发布文章加入队列。确认迁移完成后，再设置 `NEBULA_KNOWLEDGE_SYNC_ENABLED=true`。三个开关默认关闭。
 - 发布、修改已发布正文、撤回和删除会随文章事务记录任务。后台每轮处理一篇，失败后按 2、8、30、90 秒退避，累计 5 次失败后等待文章变更或管理员重建。应用重启后继续处理持久任务，意外退出留下的领取记录会在租约到期后释放。
 - 超级管理员可通过 `GET /search/knowledge/index/status` 查询积压和失败分类，通过 `POST /search/knowledge/index/rebuild` 请求从 MySQL 重新处理已跟踪文章。重建可以恢复丢失的索引，也会重新安排重试耗尽的任务。等待 `enqueueingRebuild` 为 `false` 且 `pending` 为 `0` 确认完成。
+
+### 本地 BGE 向量模型
+
+Java 和 Python 进程使用相同的 `NEBULA_EMBEDDING_PROVIDER`。默认的 `mock` 生成 128 维向量，索引为 `nebula-search-knowledge-mock-v1`。`bge-onnx` 使用 CPU 运行 BGE-small-zh-v1.5 INT8，生成 512 维向量，索引为 `nebula-search-knowledge-bge-small-zh-v15-int8-v1`。
+
+1. 在支持 ONNX Runtime 的独立 Python 环境里安装 `nebula-ai-python/requirements-embedding.txt`。已验证 WSL Ubuntu 24.04 的 Python 3.12。Windows 可选择已有 ONNX Runtime x64 安装包的 Python 版本，现有 Mock 环境可继续独立使用。
+2. 从 [固定版本的 ONNX 文件目录](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781) 下载 `onnx/model_int8.onnx` 与 `tokenizer.json`，把这两个文件放在 Git 工作区之外的同一目录，或放在被忽略的 `target/` 下。Python 加载时会核对两项 SHA-256。
+3. 给 Python 设置 `NEBULA_EMBEDDING_MODEL_DIR` 指向该目录，按原方式启动单个 Uvicorn 进程。Python 默认使用 2 个 CPU 线程，每个推理小批次最多 4 个窗口。可设置 `NEBULA_EMBEDDING_CPU_THREADS` 和 `NEBULA_EMBEDDING_MINI_BATCH`，取值 1 至 4。每个窗口最多 512 个 Token，可用 `NEBULA_EMBEDDING_MAX_TOKENS` 调到 64 至 512。长片段分窗处理，单次最多 48 个完整窗口，超出时返回 422。权重缺失、推理失败或已有推理在运行时，接口返回 503。
+4. 一个数据库使用一套知识索引同步配置。切换模型时停止原同步进程，更新 Java 和 Python 的预设，授予对应索引权限，然后通过超级管理员入口申请重建。原模型的索引可保留。联调时可把 Java 的 `NEBULA_PYTHON_AI_TIMEOUT_MILLIS` 设为 `8000`，给首次模型加载和较长批次留出时间。
+
+在 `nebula-ai-python` 目录中运行以下命令，可以用固定中文技术语料比较两个模型。每个命令独立计量该模型的召回率、MRR 和查询时间。Linux 与 WSL 还报告进程峰值常驻内存。排序使用精确余弦，相对结果适用于这套小样本。
+
+```text
+python -m benchmarks.embedding --provider mock
+python -m benchmarks.embedding --provider bge-onnx --model-dir "<模型目录>"
+```
 
 ## 定时发布配置
 

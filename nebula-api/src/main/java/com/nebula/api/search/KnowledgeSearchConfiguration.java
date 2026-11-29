@@ -19,10 +19,12 @@ class KnowledgeSearchConfiguration {
     KnowledgeSearchServiceImpl knowledgeSearchService(KnowledgeIndexProperties settings, SearchProperties fullText,
             ElasticsearchGateway es, ArticleKnowledgeService knowledge, PythonAiService python, ArticleReadAccess articles,
             KnowledgeSyncStore tasks) {
-        if (settings.getIndex().equals(fullText.getAlias())) {
+        var profile = python.embeddingProfile();
+        String index = profile.indexName(settings.getIndex());
+        if (index.equals(fullText.getAlias())) {
             throw new IllegalArgumentException("知识索引不能与全文搜索别名同名");
         }
-        return new KnowledgeSearchServiceImpl(new KnowledgeVectorStore(es, settings.getIndex()), knowledge, python, articles, tasks);
+        return new KnowledgeSearchServiceImpl(new KnowledgeVectorStore(es, index, profile), knowledge, python, articles, tasks, profile);
     }
 
     @Bean

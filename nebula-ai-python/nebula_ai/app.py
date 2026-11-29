@@ -11,10 +11,23 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 
-from nebula_ai.embedding import EmbeddingBatch, EmbeddingProvider, EmbeddingRequest, MockEmbedding
+from nebula_ai.embedding import (
+    EmbeddingBatch, EmbeddingBudgetExceeded, EmbeddingProvider, EmbeddingRequest, EmbeddingUnavailable, MockEmbedding,
+)
 from nebula_ai.knowledge import ChunkLimitExceeded, KnowledgeDocument, MarkdownRequest, build_document
 
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+
+
+def _embedding_provider() -> EmbeddingProvider:
+    """按进程设置选择模型，模型故障时保留其他辅助接口。"""
+    provider = os.environ.get("NEBULA_EMBEDDING_PROVIDER", "mock")
+    if provider == "mock":
+        return MockEmbedding()
+    if provider == "bge-onnx":
+        from nebula_ai.bge import BgeEmbedding, BgeSettings
+        return BgeEmbedding(BgeSettings.from_env())
+    raise ValueError("未知向量模型配置")
 
 
 class TextRequest(BaseModel):
@@ -53,7 +66,7 @@ def create_app() -> FastAPI:
 
     bearer = HTTPBearer(auto_error=False)
     expected = token.encode("ascii")
-    embedding: EmbeddingProvider = MockEmbedding()
+    embedding = _embedding_provider()
 
     def require_service(
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
@@ -106,7 +119,12 @@ def create_app() -> FastAPI:
 
     @app.post("/internal/embedding")
     def embed_texts(request: EmbeddingRequest) -> EmbeddingBatch:
-        """对片段或检索文本执行批量 Mock 向量化，结果顺序与请求一致。"""
-        return embedding.embed(request.texts)
+        """按配置向量化文章或查询，保持输入顺序。"""
+        try:
+            return embedding.embed(request.texts, request.purpose)
+        except EmbeddingBudgetExceeded as failure:
+            raise HTTPException(status_code=422, detail="文本超出完整向量化预算，请缩短后重试") from failure
+        except EmbeddingUnavailable as failure:
+            raise HTTPException(status_code=503, detail="本地向量模型暂时不可用", headers={"Retry-After": "2"}) from failure
 
     return app

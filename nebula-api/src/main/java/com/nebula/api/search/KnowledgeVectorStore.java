@@ -9,26 +9,23 @@ import co.elastic.clients.elasticsearch._types.mapping.DynamicMapping;
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 import co.elastic.clients.json.JsonData;
+import com.nebula.api.pythonai.EmbeddingProfile;
 import com.nebula.common.exception.ResourceLimitException;
 import jakarta.json.JsonString;
 
 import java.util.List;
 import java.util.Objects;
 
-import static com.nebula.api.pythonai.PythonAiService.EMBEDDING_DIMENSIONS;
-import static com.nebula.api.pythonai.PythonAiService.EMBEDDING_MODEL;
-
 /** 只操作独立的知识索引，连接及请求预算由现有 ES 网关管理。 */
 class KnowledgeVectorStore {
     private final ElasticsearchGateway es;
     private final String index;
+    private final EmbeddingProfile profile;
 
-    KnowledgeVectorStore(ElasticsearchGateway es, String index) {
-        if (!index.matches("nebula-search-knowledge-mock-v1(?:-[a-f0-9]{12})?")) {
-            throw new IllegalArgumentException("知识索引名称超出允许的范围");
-        }
+    KnowledgeVectorStore(ElasticsearchGateway es, String index, EmbeddingProfile profile) {
         this.es = es;
-        this.index = index;
+        this.profile = profile;
+        this.index = profile.indexName(index);
     }
 
     record IndexedChunk(long articleId, String contentVersion, String chunkId, int chunkIndex, String content,
@@ -43,6 +40,10 @@ class KnowledgeVectorStore {
 
     /** 批量写入固定编号，同一版本可重试；任一项目失败则向调用方报告。 */
     void write(List<IndexedChunk> documents) {
+        if (documents.stream().anyMatch(chunk -> !profile.model().equals(chunk.embeddingModel())
+                || chunk.embedding().size() != profile.dimensions())) {
+            throw new IllegalArgumentException("知识片段的向量模型或维数与索引不符");
+        }
         ensureIndex();
         var operations = documents.stream().map(chunk -> BulkOperation.of(op -> op.index(request ->
                 request.index(index).id(chunk.documentId()).document(chunk)))).toList();
@@ -77,6 +78,9 @@ class KnowledgeVectorStore {
 
     /** 使用余弦 kNN 取得候选，返回原始余弦相似度并省略向量字段。 */
     List<Candidate> nearest(List<Double> vector, int topK) {
+        if (vector.size() != profile.dimensions()) {
+            throw new IllegalArgumentException("检索向量维数与知识索引不符");
+        }
         if (!exists()) return List.of();
         verifyMapping();
         var query = vector.stream().map(Double::floatValue).toList();
@@ -85,13 +89,13 @@ class KnowledgeVectorStore {
                 .allowPartialSearchResults(false)
                 .source(source -> source.filter(fields -> fields.excludes("embedding")))
                 .knn(knn -> knn.field("embedding").queryVector(query).k(count).numCandidates(Math.max(64, count * 3))
-                        .filter(filter -> filter.term(term -> term.field("embeddingModel").value(EMBEDDING_MODEL)))),
+                        .filter(filter -> filter.term(term -> term.field("embeddingModel").value(profile.model())))),
                 IndexedChunk.class));
         if (response.timedOut() || response.shards().failed().intValue() > 0) throw ElasticsearchGateway.unavailable();
         return response.hits().hits().stream()
                 .filter(hit -> hit.source() != null && hit.score() != null && Double.isFinite(hit.score())
                         && hit.source().generation() >= 0 && Objects.equals(hit.id(), hit.source().documentId())
-                        && EMBEDDING_MODEL.equals(hit.source().embeddingModel()))
+                        && profile.model().equals(hit.source().embeddingModel()))
                 .map(hit -> new Candidate(hit.source(), Math.max(-1, Math.min(1, 2 * hit.score() - 1))))
                 .toList();
     }
@@ -103,7 +107,7 @@ class KnowledgeVectorStore {
                 var created = es.execute(client -> client.indices().create(request -> request.index(index)
                         .settings(settings -> settings.numberOfShards("1").numberOfReplicas("0"))
                         .mappings(mapping -> mapping.dynamic(DynamicMapping.Strict)
-                                .meta("embeddingModel", JsonData.of(EMBEDDING_MODEL))
+                                .meta("embeddingModel", JsonData.of(profile.model()))
                                 .properties("articleId", field -> field.long_(number -> number))
                                 .properties("generation", field -> field.long_(number -> number))
                                 .properties("contentVersion", field -> field.keyword(keyword -> keyword))
@@ -116,7 +120,7 @@ class KnowledgeVectorStore {
                                 .properties("embeddingModel", field -> field.keyword(keyword -> keyword))
                                 .properties("indexedAt", field -> field.date(date -> date.format("epoch_millis")))
                                 .properties("embedding", field -> field.denseVector(vector -> vector
-                                        .elementType(DenseVectorElementType.Float).dims(EMBEDDING_DIMENSIONS).index(true)
+                                        .elementType(DenseVectorElementType.Float).dims(profile.dimensions()).index(true)
                                         .similarity(DenseVectorSimilarity.Cosine)
                                         .indexOptions(options -> options.type(DenseVectorIndexOptionsType.Hnsw)))))));
                 if (!created.acknowledged()) throw ElasticsearchGateway.unavailable();
@@ -142,10 +146,10 @@ class KnowledgeVectorStore {
             var model = mapping.meta().get("embeddingModel");
             var field = mapping.properties().get("embedding");
             var generation = mapping.properties().get("generation");
-            if (model != null && model.toJson() instanceof JsonString label && EMBEDDING_MODEL.equals(label.getString())
+            if (model != null && model.toJson() instanceof JsonString label && profile.model().equals(label.getString())
                     && field != null && field.isDenseVector()) {
                 var vector = field.denseVector();
-                if (Integer.valueOf(EMBEDDING_DIMENSIONS).equals(vector.dims()) && Boolean.TRUE.equals(vector.index())
+                if (Integer.valueOf(profile.dimensions()).equals(vector.dims()) && Boolean.TRUE.equals(vector.index())
                         && vector.similarity() == DenseVectorSimilarity.Cosine
                         && (vector.elementType() == null || vector.elementType() == DenseVectorElementType.Float)
                         && vector.indexOptions() != null && vector.indexOptions().type() == DenseVectorIndexOptionsType.Hnsw

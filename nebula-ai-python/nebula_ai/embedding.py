@@ -3,7 +3,7 @@ from hashlib import blake2s
 from math import sqrt
 import re
 import unicodedata
-from typing import Annotated, Protocol
+from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -11,12 +11,22 @@ MAX_TEXTS = 16
 MAX_TOTAL_CHARACTERS = 360_000
 _WORDS = re.compile(r"[^\W_]+")
 EmbeddingText = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=MAX_TOTAL_CHARACTERS)]
+EmbeddingPurpose = Literal["document", "query"]
+
+
+class EmbeddingUnavailable(RuntimeError):
+    """模型未就绪、推理失败或当前并发已满。"""
+
+
+class EmbeddingBudgetExceeded(ValueError):
+    """完整文本需要的模型窗口数超出单次推理预算。"""
 
 
 class EmbeddingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     texts: Annotated[list[EmbeddingText], Field(min_length=1, max_length=MAX_TEXTS)]
+    purpose: EmbeddingPurpose = "document"
 
     @field_validator("texts")
     @classmethod
@@ -43,7 +53,7 @@ class EmbeddingBatch(BaseModel):
 class EmbeddingProvider(Protocol):
     """为文章片段和检索文本提供同一向量空间。"""
 
-    def embed(self, texts: list[str]) -> EmbeddingBatch:
+    def embed(self, texts: list[str], purpose: EmbeddingPurpose = "document") -> EmbeddingBatch:
         """按输入顺序返回一组固定维数的向量及模型标识。"""
         ...
 
@@ -54,7 +64,7 @@ class MockEmbedding:
     dimensions = 128
     model = "mock-feature-hash-v1"
 
-    def embed(self, texts: list[str]) -> EmbeddingBatch:
+    def embed(self, texts: list[str], purpose: EmbeddingPurpose = "document") -> EmbeddingBatch:
         return EmbeddingBatch(
             provider="mock",
             model=self.model,

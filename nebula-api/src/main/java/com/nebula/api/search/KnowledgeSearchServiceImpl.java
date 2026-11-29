@@ -1,6 +1,7 @@
 package com.nebula.api.search;
 
 import com.nebula.api.pythonai.ArticleKnowledgeService;
+import com.nebula.api.pythonai.EmbeddingProfile;
 import com.nebula.api.pythonai.MarkdownKnowledge;
 import com.nebula.api.pythonai.PythonAiService;
 import com.nebula.article.service.ArticleReadAccess;
@@ -27,14 +28,17 @@ class KnowledgeSearchServiceImpl implements KnowledgeSearchService {
     private final PythonAiService python;
     private final ArticleReadAccess articles;
     private final KnowledgeSyncStore tasks;
+    private final EmbeddingProfile profile;
 
     KnowledgeSearchServiceImpl(KnowledgeVectorStore store, ArticleKnowledgeService knowledge,
-                               PythonAiService python, ArticleReadAccess articles, KnowledgeSyncStore tasks) {
+                               PythonAiService python, ArticleReadAccess articles, KnowledgeSyncStore tasks,
+                               EmbeddingProfile profile) {
         this.store = store;
         this.knowledge = knowledge;
         this.python = python;
         this.articles = articles;
         this.tasks = tasks;
+        this.profile = profile;
     }
 
     @Override
@@ -82,7 +86,7 @@ class KnowledgeSearchServiceImpl implements KnowledgeSearchService {
             var chunk = document.chunks().get(index);
             indexed.add(new KnowledgeVectorStore.IndexedChunk(document.articleId(), document.contentVersion(),
                     chunkId(document.articleId(), document.contentVersion(), chunk.index()), chunk.index(),
-                    chunk.text(), chunk.headings(), chunk.startLine(), chunk.endLine(), EMBEDDING_MODEL,
+                    chunk.text(), chunk.headings(), chunk.startLine(), chunk.endLine(), profile.model(),
                     indexedAt, vectors.get(index), generation));
         }
         return indexed;
@@ -99,7 +103,7 @@ class KnowledgeSearchServiceImpl implements KnowledgeSearchService {
     public List<Hit> search(String query, int topK) {
         if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > 2000
                 || topK < 1 || topK > 20) throw new IllegalArgumentException("查询文本或返回数量非法");
-        var vector = embed(List.of(query)).get(0);
+        var vector = checkedVectors(python.embedQuery(query), 1).get(0);
         var candidates = store.nearest(vector, topK);
         Set<Long> ids = candidates.stream().map(hit -> hit.chunk().articleId()).filter(id -> id > 0)
                 .collect(Collectors.toSet());
@@ -140,22 +144,22 @@ class KnowledgeSearchServiceImpl implements KnowledgeSearchService {
             String text = chunk.text();
             int size = text.codePointCount(0, text.length());
             if (batch.size() == MAX_EMBEDDING_TEXTS || (!batch.isEmpty() && length + size > MAX_EMBEDDING_CHARACTERS)) {
-                vectors.addAll(embed(batch));
+                vectors.addAll(checkedVectors(python.embed(batch), batch.size()));
                 batch.clear();
                 length = 0;
             }
             batch.add(text);
             length += size;
         }
-        if (!batch.isEmpty()) vectors.addAll(embed(batch));
+        if (!batch.isEmpty()) vectors.addAll(checkedVectors(python.embed(batch), batch.size()));
         return vectors;
     }
 
     /** 拒绝在同一索引中使用其他模型或维数。 */
-    private List<List<Double>> embed(List<String> texts) {
-        var batch = python.embed(texts);
-        if (!EMBEDDING_MODEL.equals(batch.model()) || batch.dimensions() != EMBEDDING_DIMENSIONS
-                || batch.vectors().size() != texts.size()) throw new IllegalStateException("向量批次与知识索引不兼容");
+    private List<List<Double>> checkedVectors(PythonAiService.EmbeddingBatch batch, int count) {
+        if (!profile.matches(batch) || batch.vectors().size() != count) {
+            throw new IllegalStateException("向量批次与知识索引不兼容");
+        }
         return batch.vectors();
     }
 

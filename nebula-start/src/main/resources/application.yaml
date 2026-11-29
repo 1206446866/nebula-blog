@@ -86,12 +86,13 @@ nebula:
   knowledge:
     enabled: ${NEBULA_KNOWLEDGE_ENABLED:false}
     synchronization-enabled: ${NEBULA_KNOWLEDGE_SYNC_ENABLED:false}
-    index: ${NEBULA_KNOWLEDGE_INDEX:nebula-search-knowledge-mock-v1}
+    index: ${NEBULA_KNOWLEDGE_INDEX:}
   python-ai:
     enabled: ${NEBULA_PYTHON_AI_ENABLED:false}
     port: ${NEBULA_PYTHON_AI_PORT:8095}
     timeout-millis: ${NEBULA_PYTHON_AI_TIMEOUT_MILLIS:1500}
     token: ${NEBULA_PYTHON_AI_TOKEN:}
+    embedding-provider: ${NEBULA_EMBEDDING_PROVIDER:mock}
   search:
     backend: ${NEBULA_SEARCH_BACKEND:elasticsearch}
     endpoint: ${NEBULA_ES_ENDPOINT:http://127.0.0.1:9200}

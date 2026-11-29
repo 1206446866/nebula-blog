@@ -26,18 +26,21 @@ import static com.nebula.api.pythonai.PythonAiException.Kind.*;
 
 class PythonAiClient implements PythonAiService {
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
+    private static final int MAX_EMBEDDING_RESPONSE_BYTES = 256 * 1024;
     private static final int MAX_CHUNK_RESPONSE_BYTES = 3 * 1024 * 1024;
     private final HttpClient http;
     private final ObjectMapper json;
     private final URI endpoint;
     private final String authorization;
     private final Duration timeout;
+    private final EmbeddingProfile profile;
 
     PythonAiClient(PythonAiProperties settings, ObjectMapper json) {
         this.json = json;
         this.endpoint = URI.create("http://127.0.0.1:" + settings.getPort());
         this.authorization = "Bearer " + settings.getToken();
         this.timeout = Duration.ofMillis(settings.getTimeoutMillis());
+        this.profile = EmbeddingProfile.fromProvider(settings.getEmbeddingProvider());
         this.http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(timeout).proxy(ProxySelector.of(null))
                 .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -54,12 +57,28 @@ class PythonAiClient implements PythonAiService {
 
     @Override
     public EmbeddingBatch embed(List<String> texts) {
+        return embed(texts, false);
+    }
+
+    @Override
+    public EmbeddingBatch embedQuery(String query) {
+        return embed(java.util.Collections.singletonList(query), true);
+    }
+
+    @Override
+    public EmbeddingProfile embeddingProfile() {
+        return profile;
+    }
+
+    /** 使用当前模型的响应形状，查询指令仅由 BGE 服务按查询用途添加。 */
+    private EmbeddingBatch embed(List<String> texts, boolean query) {
         var batch = texts == null ? List.<String>of() : new ArrayList<>(texts);
         validateEmbeddingInput(batch);
-        var response = exchange(jsonRequest("/internal/embedding", Map.of("texts", batch)),
-                EmbeddingBatch.class, MAX_RESPONSE_BYTES);
-        if (!"mock".equals(response.provider()) || !EMBEDDING_MODEL.equals(response.model())
-                || response.dimensions() != EMBEDDING_DIMENSIONS
+        var payload = query && profile == EmbeddingProfile.BGE
+                ? Map.of("texts", batch, "purpose", "query") : Map.of("texts", batch);
+        int responseBudget = profile == EmbeddingProfile.MOCK ? MAX_RESPONSE_BYTES : MAX_EMBEDDING_RESPONSE_BYTES;
+        var response = exchange(jsonRequest("/internal/embedding", payload), EmbeddingBatch.class, responseBudget);
+        if (!profile.matches(response)
                 || response.vectors() == null || response.vectors().size() != batch.size()
                 || response.vectors().stream().anyMatch(vector -> !isUnitVector(vector))) {
             throw new PythonAiException(INVALID_RESPONSE);
@@ -87,7 +106,7 @@ class PythonAiClient implements PythonAiService {
 
     /** 只接受固定形状且有限、非零、归一化的向量。 */
     private boolean isUnitVector(List<Double> vector) {
-        if (vector.size() != EMBEDDING_DIMENSIONS) return false;
+        if (vector.size() != profile.dimensions()) return false;
         double squaredNorm = 0;
         for (double value : vector) {
             if (!Double.isFinite(value) || Math.abs(value) > 1) return false;
