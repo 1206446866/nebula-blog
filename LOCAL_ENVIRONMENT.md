@@ -19,6 +19,12 @@
 
 前端启动、验证命令、客户端页面入口和代码目录见 [前端使用说明](../../Webstorm_project/nebula_blog/README.md)。首页由 `src/views/home/index.vue` 组合，介绍组件及其脚本位于实际前端的 `src/components/client/home` 和同级 `logic` 目录；界面调整历史统一见 [更新日志](更新日志.md)。
 
+### 本机并发回归
+
+后端已打包且本机 MySQL、Redis 可用时，从后端根目录运行 `scripts/Invoke-ConcurrencyChecks.ps1`。`-Database` 指定空的 `nebula_es_` 测试库。首次用 `-Prepare` 创建库并安装搜索迁移。使用 `-PreflightOnly` 可单独检查环境，`-Group` 可选 `Account`、`Articles`、`Search`、`AI`，默认依次运行所有组。
+
+脚本默认使用 Redis 测试分库 15。可用 `-MavenSettings` 选择装有项目依赖的 Maven 设置，或用 `-RuntimeClasspath` 提供已解包的后端运行依赖。每次的日志、测试报告和清理核验记录在 `nebula-start/target/local-checks/`。
+
 ## 服务连接
 
 | 服务 | 连接与配置 |

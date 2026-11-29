@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static com.nebula.common.exception.code.UserErrorCode.USER_ACCESS_DENIED;
@@ -89,8 +90,10 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException(UserErrorCode.USER_STATUS_INVALID);
         }
         checkSelfOrAdmin(userId);
-        protectSuperAdminTarget(userId);
-        if (!UserStatus.NORMAL.matches(status) && hasSuperAdminRole(userId)) {
+        lockRoleChanges(Set.of());
+        boolean superAdminTarget = hasLockedSuperAdminRole(userId);
+        if (superAdminTarget) requireCurrentSuperAdmin();
+        if (!UserStatus.NORMAL.matches(status) && superAdminTarget) {
             ensureAnotherActiveSuperAdmin(userId);
         }
         var account = mapper.selectOneByQuery(QueryWrapper.create().where(USER.ID.eq(userId)).forUpdate());
@@ -112,11 +115,13 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException(UserErrorCode.USER_ROLE_EMPTY);
         }
         var roleIds = new LinkedHashSet<>(dto.getRoleIds());
-        if (roleIds.contains(null) || !roleCatalog.allRolesExist(roleIds)) {
+        if (roleIds.contains(null)) {
             throw new BusinessException(INVALID_ROLE_ASSIGNMENT);
         }
+        lockRoleChanges(roleIds);
+        requireCurrentSuperAdmin();
         if (getById(dto.getId()) == null) throw new BusinessException(UserErrorCode.USER_NOT_FOUND);
-        if (hasSuperAdminRole(dto.getId()) && !roleIds.contains(RoleEnum.SUPER_ADMIN.getRoleId())) {
+        if (hasLockedSuperAdminRole(dto.getId()) && !roleIds.contains(RoleEnum.SUPER_ADMIN.getRoleId())) {
             ensureAnotherActiveSuperAdmin(dto.getId());
         }
         if (!updateById(User.create().setId(dto.getId()).setUsername(dto.getUsername()))) {
@@ -133,8 +138,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     @Transactional(rollbackFor = Exception.class)
     public Boolean deleteUserById(Long id) {
         checkSelfOrAdmin(id);
-        protectSuperAdminTarget(id);
-        if (hasSuperAdminRole(id)) ensureAnotherActiveSuperAdmin(id);
+        lockRoleChanges(Set.of());
+        boolean superAdminTarget = hasLockedSuperAdminRole(id);
+        if (superAdminTarget) {
+            requireCurrentSuperAdmin();
+            ensureAnotherActiveSuperAdmin(id);
+        }
         return removeById(id);
     }
 
@@ -158,7 +167,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         if (!sensitivePasswords.matches(dto.getPassword(), currentUser.getPassword())) {
             throw new BusinessException(PASSWORD_ERROR);
         }
-        if (hasSuperAdminRole(viewer.getUserId())) ensureAnotherActiveSuperAdmin(viewer.getUserId());
+        lockRoleChanges(Set.of());
+        if (hasLockedSuperAdminRole(viewer.getUserId())) ensureAnotherActiveSuperAdmin(viewer.getUserId());
         // MyBatis-Flex执行逻辑删除，同时匹配已验证的密码，阻止并发改密绕过确认。
         int affected = mapper.deleteByQuery(QueryWrapper.create()
                 .where(USER.ID.eq(viewer.getUserId()))
@@ -221,15 +231,22 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
     }
 
-    /** 检查目标用户是否直接绑定超级管理员角色，供账号层级保护复用。 */
-    private boolean hasSuperAdminRole(Long userId) {
-        return userRoleMapper.selectCountByCondition(USER_ROLE.USER_ID.eq(userId)
-                .and(USER_ROLE.ROLE_ID.eq(RoleEnum.SUPER_ADMIN.getRoleId()))) > 0;
+    /** 先锁内置超级管理员角色，再按编号校验待分配角色，统一账号状态与角色变更的锁顺序。 */
+    private void lockRoleChanges(Set<Long> requestedRoles) {
+        var roleIds = new LinkedHashSet<>(requestedRoles);
+        roleIds.add(RoleEnum.SUPER_ADMIN.getRoleId());
+        if (!roleCatalog.allRolesExist(roleIds)) throw new BusinessException(INVALID_ROLE_ASSIGNMENT);
     }
 
-    /** 阻止非超级管理员禁用或删除超级管理员账号。 */
-    private void protectSuperAdminTarget(Long userId) {
-        if (hasSuperAdminRole(userId) && !SecurityUtils.isSuperAdmin()) {
+    /** 锁定账号角色绑定并读取最新值，避免读取等待前建立的事务快照。 */
+    private boolean hasLockedSuperAdminRole(Long userId) {
+        return userRoleMapper.selectListByQuery(QueryWrapper.create().where(USER_ROLE.USER_ID.eq(userId)).forUpdate())
+                .stream().anyMatch(binding -> RoleEnum.SUPER_ADMIN.getRoleId().equals(binding.getRoleId()));
+    }
+
+    /** 确保请求等待角色锁期间，操作者仍持有超级管理员角色。 */
+    private void requireCurrentSuperAdmin() {
+        if (!SecurityUtils.isSuperAdmin() || !hasLockedSuperAdminRole(SecurityUtils.getUserId())) {
             throw new AccessDeniedException("仅超级管理员可以管理超级管理员账号");
         }
     }

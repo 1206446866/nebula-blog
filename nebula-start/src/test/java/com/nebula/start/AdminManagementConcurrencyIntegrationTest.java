@@ -32,9 +32,12 @@ import com.nebula.tag.mapper.TagMapper;
 import com.nebula.tag.service.TagService;
 import com.nebula.user.entity.User;
 import com.nebula.user.entity.UserRole;
+import com.nebula.user.dto.EditUserDTO;
 import com.nebula.user.mapper.UserMapper;
 import com.nebula.user.mapper.UserRoleMapper;
+import com.nebula.user.service.UserService;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,10 +45,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -64,6 +70,8 @@ import static org.mockito.Mockito.*;
 class AdminManagementConcurrencyIntegrationTest extends JwtIntegrationTestSupport {
     @Autowired UserMapper users;
     @Autowired UserRoleMapper userRoles;
+    @Autowired UserService userService;
+    @Autowired TransactionTemplate transaction;
     @MockitoSpyBean ArticleMapper articles;
     @Autowired CategoryMapper categories;
     @Autowired TagMapper tags;
@@ -87,6 +95,7 @@ class AdminManagementConcurrencyIntegrationTest extends JwtIntegrationTestSuppor
     private final List<Long> tagIds = new ArrayList<>();
     private final List<Long> commentIds = new ArrayList<>();
     private final List<Long> roleIds = new ArrayList<>();
+    private final List<Long> accountIds = new ArrayList<>();
     private final List<CountDownLatch> releases = new ArrayList<>();
     private final ExecutorService workers = Executors.newFixedThreadPool(6);
     private String marker;
@@ -124,11 +133,19 @@ class AdminManagementConcurrencyIntegrationTest extends JwtIntegrationTestSuppor
             Db.deleteById("role", "id", id);
         }
         Db.deleteByMap("user_role", Map.of("user_id", root.getId())); Db.deleteById("user", "id", root.getId());
+        for (Long id : accountIds) {
+            Db.deleteByMap("user_role", Map.of("user_id", id));
+            Db.deleteById("user", "id", id);
+        }
         verifyNoInteractions(mail);
     }
 
     private <T> T asRoot(Callable<T> action) throws Exception {
-        var principal = principals.createLoginUser(root);
+        return asAccount(root, action);
+    }
+
+    private <T> T asAccount(User account, Callable<T> action) throws Exception {
+        var principal = principals.createLoginUser(account);
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
         try { return action.call(); } finally { SecurityContextHolder.clearContext(); }
     }
@@ -137,8 +154,21 @@ class AdminManagementConcurrencyIntegrationTest extends JwtIntegrationTestSuppor
         return workers.submit(() -> { Thread.currentThread().setName(name + marker); return asRoot(action); });
     }
 
+    private User account(String suffix, long roleId) {
+        var account = User.create().setNid(marker + suffix).setUsername(marker + suffix)
+                .setPassword("isolated-committed-fixture").setStatus(0).setDeleted(0);
+        users.insert(account);
+        accountIds.add(account.getId());
+        userRoles.insert(UserRole.create().setUserId(account.getId()).setRoleId(roleId));
+        return account;
+    }
+
     private Category category() {
-        var category = Category.create().setName(marker).setDescription("Committed fixture").setDeleted(0);
+        return category("");
+    }
+
+    private Category category(String suffix) {
+        var category = Category.create().setName(marker + suffix).setDescription("Committed fixture").setDeleted(0);
         categories.insert(category); categoryIds.add(category.getId()); return category;
     }
 
@@ -155,6 +185,135 @@ class AdminManagementConcurrencyIntegrationTest extends JwtIntegrationTestSuppor
 
     private void pause(CountDownLatch entered, CountDownLatch release) throws InterruptedException {
         entered.countDown(); assertTrue(release.await(8, TimeUnit.SECONDS));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void accountManagementRechecksRoleAfterConcurrentPromotion(boolean delete) throws Exception {
+        var admin = account("a", 2L);
+        var target = account("t", 3L);
+        var promoted = new CountDownLatch(1);
+        var committing = new CountDownLatch(1);
+        var snapshotRead = new CountDownLatch(1);
+        releases.add(committing);
+        var edit = new EditUserDTO();
+        edit.setId(target.getId());
+        edit.setUsername(target.getUsername());
+        edit.setRoleIds(List.of(1L));
+        var promotion = start("account-role", () -> transaction.execute(status -> {
+            assertTrue(userService.editUser(edit));
+            try {
+                pause(promoted, committing);
+            } catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("等待角色事务时被中断", failure);
+            }
+            return true;
+        }));
+        try {
+            assertTrue(promoted.await(5, TimeUnit.SECONDS));
+            var repeatableRead = new TransactionTemplate(Objects.requireNonNull(transaction.getTransactionManager()));
+            repeatableRead.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+            var mutation = workers.submit(() -> asAccount(admin, () -> repeatableRead.execute(status -> {
+                // 先建立旧事务快照，释放提升事务后也能检验加锁读取是否看到新角色。
+                assertEquals(0L, Db.selectOneBySql("SELECT COUNT(*) AS total FROM user_role WHERE user_id=? AND role_id=1",
+                        target.getId()).getLong("total"));
+                snapshotRead.countDown();
+                return delete ? userService.deleteUserById(target.getId()) : userService.switchStatusById(target.getId(), 1);
+            })));
+            assertTrue(snapshotRead.await(5, TimeUnit.SECONDS));
+            committing.countDown();
+            assertTrue(promotion.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(AccessDeniedException.class,
+                    assertThrows(ExecutionException.class, () -> mutation.get(5, TimeUnit.SECONDS)).getCause());
+            assertEquals(0, users.selectOneById(target.getId()).getStatus());
+            assertEquals(0L, users.selectOneById(target.getId()).currentSessionVersion());
+        } finally {
+            committing.countDown();
+        }
+    }
+
+    @Test void concurrentStatusChangesLeaveOneActiveSuperAdmin() throws Exception {
+        var other = account("r", 1L);
+        long active = Db.selectOneBySql("""
+                SELECT COUNT(*) AS total FROM user u JOIN user_role r ON r.user_id=u.id
+                WHERE r.role_id=1 AND u.status=0 AND u.deleted=0
+                """).getLong("total");
+        Assumptions.assumeTrue(active == 2, "最后一位超级管理员用例需要只有测试账号的隔离库");
+        var ready = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        releases.add(release);
+        var requests = new ArrayList<Future<Boolean>>();
+        for (var target : List.of(root, other)) {
+            requests.add(start("root-status", () -> {
+                pause(ready, release);
+                return userService.switchStatusById(target.getId(), 1);
+            }));
+        }
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        release.countDown();
+        assertEquals(1, countSuccessfulWrites(requests));
+        assertEquals(1, List.of(root.getId(), other.getId()).stream()
+                .map(users::selectOneById).filter(account -> account.getStatus() == 0).count());
+    }
+
+    @Test void roleAssignmentRejectsAnOperatorWithAnOutdatedSuperAdminPrincipal() throws Exception {
+        var operator = account("r", 1L);
+        var target = account("t", 3L);
+        var oldPrincipal = principals.createLoginUser(operator);
+        var demotion = new EditUserDTO();
+        demotion.setId(operator.getId());
+        demotion.setUsername(operator.getUsername());
+        demotion.setRoleIds(List.of(3L));
+        assertTrue(asRoot(() -> userService.editUser(demotion)));
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(oldPrincipal, null, oldPrincipal.getAuthorities()));
+        var assignment = new EditUserDTO();
+        assignment.setId(target.getId());
+        assignment.setUsername(target.getUsername());
+        assignment.setRoleIds(List.of(1L));
+        assertThrows(AccessDeniedException.class, () -> userService.editUser(assignment));
+        assertEquals(0, Db.selectOneBySql("SELECT COUNT(*) AS total FROM user_role WHERE user_id=? AND role_id=1",
+                target.getId()).getInt("total"));
+    }
+
+    @Test void concurrentArticleEditsFromSameVersionCommitOnlyOneChange() throws Exception {
+        var saved = article();
+        var edits = Map.of("正文版本一", category("1").getId(), "正文版本二", category("2").getId());
+        var ready = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        releases.add(release);
+        var requests = new ArrayList<Future<Boolean>>();
+        for (var entry : edits.entrySet()) {
+            requests.add(start("article-edit", () -> {
+                pause(ready, release);
+                var edit = UpdateArticleDto.create().setId(saved.getId()).setExpectedEditVersion(0L)
+                        .setTitle(marker).setContent(entry.getKey()).setCategoryId(entry.getValue()).setTagIds(List.of());
+                return articleService.updateArticle(edit);
+            }));
+        }
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        release.countDown();
+        assertEquals(1, countSuccessfulWrites(requests));
+        var current = articles.selectOneById(saved.getId());
+        assertEquals(1L, current.getEditVersion());
+        assertTrue(edits.containsKey(current.getContent()));
+        assertEquals(edits.get(current.getContent()), Db.selectOneBySql(
+                "SELECT category_id FROM article_category WHERE article_id=?", saved.getId()).getLong("category_id"));
+    }
+
+    /** 统计成功提交，并检查竞争失败由业务返回明确的冲突。 */
+    private int countSuccessfulWrites(List<Future<Boolean>> requests) throws Exception {
+        int successes = 0;
+        for (var request : requests) {
+            try {
+                assertTrue(request.get(10, TimeUnit.SECONDS));
+                successes++;
+            } catch (ExecutionException failure) {
+                assertEquals(409, assertInstanceOf(BusinessException.class, failure.getCause()).getHttpStatus());
+            }
+        }
+        return successes;
     }
 
     @Test void concurrentCommentTogglesKeepRelationshipsAndCountsConsistent() throws Exception {
