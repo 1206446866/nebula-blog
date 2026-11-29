@@ -26,8 +26,15 @@
 	</scm>
 	<properties>
 		<java.version>17</java.version>
+		<spring-ai.version>2.1.0</spring-ai.version>
 	</properties>
 	<dependencies>
+		<!-- 仅注册项目自己的生成适配器，由业务层显式选择何时调用远端。 -->
+		<dependency>
+			<groupId>org.springframework.ai</groupId>
+			<artifactId>spring-ai-deepseek</artifactId>
+			<version>${spring-ai.version}</version>
+		</dependency>
 		<!-- 控制器OpenAPI说明注解。 -->
 		<dependency>
 		    <groupId>io.swagger.core.v3</groupId>

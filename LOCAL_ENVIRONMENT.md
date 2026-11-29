@@ -184,6 +184,23 @@ python -m benchmarks.embedding --provider bge-onnx --model-dir "<模型目录>"
 
 每次最多检索 12 个候选，默认相似度门槛为 0.50，可用 `NEBULA_KNOWLEDGE_QUESTION_MIN_SIMILARITY` 设置 0 至 1 的值。去重后最多保留 5 处引用，每篇最多 2 处，引文上下文共 2400 个 Unicode 码点。
 
+### 文本生成适配器
+
+生成适配器默认使用 `mock`，已有写作助手、文章问答和知识库回答继续使用各自的本地实现。适配器在启动时完成配置，业务接入前没有用户请求会调用外部生成服务。
+
+进行后续授权联调时，可将 `NEBULA_GENERATION_PROVIDER` 设为 `deepseek`，并仅在 Java 进程环境中注入 `DEEPSEEK_API_KEY`。默认请求官方 Chat Completions 地址，Java 通过 Spring AI 2.1 的 DeepSeek 协议客户端处理非流式和流式响应。每次调用必须显式允许资料外发，默认仅允许本地处理。私人草稿和用户输入的外发规则应在接入对应功能前确认。
+
+| 环境变量 | 默认值 | 用途 |
+| --- | ---: | --- |
+| `NEBULA_DEEPSEEK_MODEL` | `deepseek-flash` | 生成模型 |
+| `NEBULA_GENERATION_TEMPERATURE` | 0.4 | 随机度，取值 0 至 2 |
+| `NEBULA_GENERATION_MAX_OUTPUT_TOKENS` | 1024 | 输出上限，取值 1 至 4096 |
+| `NEBULA_GENERATION_TIMEOUT_MILLIS` | 12000 | 单次请求总时限 |
+| `NEBULA_GENERATION_CONCURRENCY` | 2 | 每进程的同时请求上限 |
+| `NEBULA_GENERATION_REQUESTS_PER_MINUTE` | 30 | 每进程滚动一分钟的发起次数上限 |
+
+用量随 Java 调用结果返回，供应方缺省时留空。凭据、完整提示词及远端错误正文不进入适配器的异常信息。协议测试使用本机模拟 HTTP 服务，可执行 `DeepSeekGenerationModelTest`。
+
 ## 定时发布配置
 
 - 新环境需先通过MyBatis-Flex使用迁移账号执行 `database/migrations/20261023_article_publication.sql`，为文章新增计划时间、安排者、暂停原因及查询索引；已有字段时不要重复执行 `ALTER TABLE`。

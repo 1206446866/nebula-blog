@@ -83,6 +83,15 @@ jwt:
   expire: ${NEBULA_JWT_EXPIRE:7200000}
 
 nebula:
+  generation:
+    provider: ${NEBULA_GENERATION_PROVIDER:mock}
+    api-key: ${DEEPSEEK_API_KEY:}
+    model: ${NEBULA_DEEPSEEK_MODEL:deepseek-flash}
+    temperature: ${NEBULA_GENERATION_TEMPERATURE:0.4}
+    max-output-tokens: ${NEBULA_GENERATION_MAX_OUTPUT_TOKENS:1024}
+    timeout-millis: ${NEBULA_GENERATION_TIMEOUT_MILLIS:12000}
+    concurrency: ${NEBULA_GENERATION_CONCURRENCY:2}
+    requests-per-minute: ${NEBULA_GENERATION_REQUESTS_PER_MINUTE:30}
   knowledge:
     question-min-similarity: ${NEBULA_KNOWLEDGE_QUESTION_MIN_SIMILARITY:0.50}
     enabled: ${NEBULA_KNOWLEDGE_ENABLED:false}
