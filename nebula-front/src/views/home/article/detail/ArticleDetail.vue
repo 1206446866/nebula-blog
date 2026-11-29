@@ -31,7 +31,9 @@
         />
         <div class="article-layout">
           <div class="reading-column">
-            <ArticleContent :content="article.content" /><ArticleSeriesLinks
+            <ArticleContent :content="article.content" />
+            <ArticleQuestionPanel v-if="article.status === 1" :key="article.id" :article-id="article.id" />
+            <ArticleSeriesLinks
               :article-id="article.id"
             /><ArticleNavigation :article="article" />
           </div>
@@ -58,6 +60,7 @@ import ArticleNavigation from './components/ArticleNavigation.vue'
 import ArticleComment from './components/ArticleComment.vue'
 import ReadingTools from './components/ReadingTools.vue'
 import ArticleSeriesLinks from './components/ArticleSeriesLinks.vue'
+import ArticleQuestionPanel from './components/ArticleQuestionPanel.vue'
 
 import { useArticleDetail } from './logic/useArticleDetail'
 
