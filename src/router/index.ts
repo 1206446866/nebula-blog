@@ -98,6 +98,12 @@ const staticRoutes: RouteRecordRaw[] = [
         meta: { guest: true, title: '全站搜索' },
       },
       {
+        path: 'knowledge',
+        name: 'KnowledgeQuestions',
+        component: () => import('@/views/home/knowledge/index.vue'),
+        meta: { title: '知识库问答', permission: 'article:list' },
+      },
+      {
         path: 'community',
         name: 'Community',
         // 收起的板块不加载页面，旧地址返回首页，避免出现未开放内容。

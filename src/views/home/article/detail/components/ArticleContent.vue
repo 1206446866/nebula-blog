@@ -8,12 +8,37 @@
 
 <script setup lang="ts">
 import '@/styles/markdown.css'
+import { watch } from 'vue'
 
 import { useArticleContent } from '../logic/useArticleContent'
 
-const props = defineProps<{ content: string }>()
+const props = defineProps<{ content: string; citationLine?: number }>()
 
 const { htmlContent, body } = useArticleContent(props)
+
+watch([body, htmlContent, () => props.citationLine], () => {
+  const element = body.value
+  if (!element) return
+  element.querySelector('.cited-block')?.classList.remove('cited-block')
+  const line = props.citationLine
+  if (!line) return
+  let target: HTMLElement | undefined
+  let span = Infinity
+  for (const block of element.querySelectorAll<HTMLElement>('[data-source-lines]')) {
+    const [start, end] = (block.dataset.sourceLines ?? '').split('-').map(Number)
+    if (start !== undefined && end !== undefined && start <= line && line <= end && end - start <= span) {
+      target = block
+      span = end - start
+    }
+  }
+  if (target?.tagName === 'CODE') target = target.closest('pre') ?? target
+  if (target) {
+    target.classList.add('cited-block')
+    target.scrollIntoView({ block: 'start' })
+  } else {
+    element.scrollIntoView({ block: 'start' })
+  }
+}, { flush: 'post' })
 </script>
 
 <style scoped>
@@ -38,10 +63,17 @@ const { htmlContent, body } = useArticleContent(props)
   letter-spacing: 0.18em;
 }
 .markdown-body {
+  scroll-margin-top: 112px;
   color: #cfcbdb;
   font-size: 16px;
   line-height: 2.05;
   letter-spacing: 0.02em;
+}
+.markdown-body :deep(.cited-block) {
+  scroll-margin-top: 112px;
+  outline: 2px solid #a995e7;
+  outline-offset: 6px;
+  border-radius: 6px;
 }
 .markdown-body :deep(h1),
 .markdown-body :deep(h2) {

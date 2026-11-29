@@ -10,6 +10,7 @@
         <router-link v-if="authStore.canReadPublic('article:list')" to="/article" class="item"
           >文章</router-link
         >
+        <router-link v-if="!isLogin || authStore.hasPermission('article:list')" to="/knowledge" class="item knowledge-link">知识库</router-link>
         <router-link v-if="authStore.canReadPublic('category:list')" to="/category" class="item"
           >分类</router-link
         >
@@ -246,6 +247,9 @@ onBeforeUnmount(() => {
 
 .item:hover {
   color: #38bdf8;
+}
+.knowledge-link.router-link-exact-active {
+  color: #bae6fd;
 }
 
 /* 右侧 */
