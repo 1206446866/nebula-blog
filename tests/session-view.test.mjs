@@ -413,7 +413,7 @@ function setupComponent(relative, dependencies, props = {}) {
       vue: { ...vue, onBeforeUnmount: (callback) => cleanups.push(callback), onMounted: () => {} },
       ...dependencies,
     },
-    { document: dom.window.document },
+    { document: dom.window.document, setTimeout, clearTimeout },
     new URL(relative, import.meta.url),
   ).default
   return {
@@ -560,6 +560,7 @@ function articleView() {
     './components/ArticleComment.vue': {},
     './components/ReadingTools.vue': {},
     './components/ArticleSeriesLinks.vue': {},
+    './components/ArticleQuestionPanel.vue': {},
     '@/api/user.ts': {
       getUserById: async (id) => ({ code: 200, data: { id, username: 'author' } }),
     },
@@ -567,6 +568,46 @@ function articleView() {
   })
   return { route, requests, view, dispose }
 }
+
+test('文章问答保留已完成的上下文，换号时取消请求并清除对话', async () => {
+  const auth = vue.reactive({ token: 'one', getToken() { return this.token }, hasPermission: () => true })
+  const requests = []
+  const { view, dispose } = setupComponent(
+    '../src/views/home/article/detail/components/ArticleQuestionPanel.vue',
+    {
+      '@/stores/auth': { useAuthStore: () => auth },
+      '@/composables/useLoginPrompt': { useLoginPrompt: () => ({ requireLogin: () => true }) },
+      '@/api/article-question': {
+        ArticleQuestionError: Error,
+        askArticleQuestion(id, question, history, token, signal, receive) {
+          return new Promise((resolve) => requests.push({ id, question, history, token, signal, receive, resolve }))
+        },
+      },
+    },
+    vue.reactive({ articleId: 72 }),
+  )
+  try {
+    view.show()
+    view.question.value = 'Redis 有什么作用？'
+    const first = view.ask()
+    requests[0].receive({ type: 'delta', text: '减少重复读取。' })
+    requests[0].resolve()
+    await first
+    assert.equal(view.turns.value[0].status, 'done')
+    view.question.value = '再讲讲'
+    const second = view.ask()
+    assert.deepEqual([...requests[1].history], ['Redis 有什么作用？'])
+    auth.token = 'two'
+    assert.equal(requests[1].signal.aborted, true)
+    requests[1].receive({ type: 'delta', text: '旧会话响应' })
+    requests[1].resolve()
+    await second
+    assert.equal(view.turns.value.length, 0)
+    assert.equal(view.open.value, false)
+  } finally {
+    dispose()
+  }
+})
 
 test('article parameter changes cancel the previous load and ignore its late response', async () => {
   const h = articleView()
