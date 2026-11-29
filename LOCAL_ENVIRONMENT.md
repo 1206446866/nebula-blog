@@ -153,6 +153,11 @@ finally { Pop-Location }
 
 内部接口 `POST /internal/embedding` 接收 `texts` 数组，每批 1 至 16 段非空文本，合计最多 36 万个 Unicode 码点。当前模型标识为 `mock-feature-hash-v1`。同一输入得到相同的 128 维单位向量，返回顺序与请求相同。Java 通过 `PythonAiService.embed` 调用并校验模型、数量、维数和归一化结果。该 Mock 用于验证向量处理流程，语义检索效果由后续真实模型验收。
 
+知识向量检索联调时，同时设置 `NEBULA_PYTHON_AI_ENABLED=true` 和 `NEBULA_KNOWLEDGE_ENABLED=true`。Java 复用现有 ES 连接，在首次显式调用 `KnowledgeSearchService.indexPublishedArticle` 时创建独立索引 `nebula-search-knowledge-mock-v1`。测试可用 `NEBULA_KNOWLEDGE_INDEX` 指定带 12 位小写十六进制后缀的独立索引。ES 账号需要该索引的读写及映射管理权限。
+
+- `KnowledgeSearchService.search` 按余弦相似度检索，最多返回 20 片。Java 回查已发布状态和正文版本，候选失效时可能少于请求数量。
+- 手动写入使用文章编号、正文版本与片段顺序组成固定编号。同版本批量写入可重复执行。索引生命周期与旧版本清理由后续阶段处理。
+
 ## 定时发布配置
 
 - 新环境需先通过MyBatis-Flex使用迁移账号执行 `database/migrations/20261023_article_publication.sql`，为文章新增计划时间、安排者、暂停原因及查询索引；已有字段时不要重复执行 `ALTER TABLE`。

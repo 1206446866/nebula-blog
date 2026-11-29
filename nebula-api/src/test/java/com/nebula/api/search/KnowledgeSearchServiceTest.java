@@ -1,0 +1,117 @@
+package com.nebula.api.search;
+
+import com.nebula.api.pythonai.ArticleKnowledgeService;
+import com.nebula.api.pythonai.MarkdownKnowledge;
+import com.nebula.api.pythonai.PythonAiService;
+import com.nebula.article.entity.Article;
+import com.nebula.article.service.ArticleReadAccess;
+import com.nebula.common.exception.ResourceLimitException;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
+
+import static com.nebula.api.pythonai.PythonAiService.EMBEDDING_DIMENSIONS;
+import static com.nebula.api.pythonai.PythonAiService.EMBEDDING_MODEL;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class KnowledgeSearchServiceTest {
+    private final KnowledgeVectorStore store = mock(KnowledgeVectorStore.class);
+    private final ArticleKnowledgeService knowledge = mock(ArticleKnowledgeService.class);
+    private final PythonAiService python = mock(PythonAiService.class);
+    private final ArticleReadAccess articles = mock(ArticleReadAccess.class);
+    private final KnowledgeSearchService service = new KnowledgeSearchServiceImpl(store, knowledge, python, articles);
+
+    @Test
+    void writesStableChunkIdsInEmbeddingOrderAcrossBatches() {
+        String source = "原始正文";
+        String version = MarkdownKnowledge.contentVersion(source);
+        var chunks = IntStream.range(0, 19)
+                .mapToObj(i -> new MarkdownKnowledge.Chunk(i, "text", List.of("章节"),
+                        "片段 " + i, i + 1, i + 1, false))
+                .toList();
+        when(knowledge.preparePublishedArticle(42, 900, 120))
+                .thenReturn(new MarkdownKnowledge.Document(42, version, "markdown-chunks-v1", 900, 120, chunks));
+        when(articles.publishedKnowledgeSources(Set.of(42L))).thenReturn(List.of(article(42L, source)));
+        var offsets = new ArrayList<Integer>();
+        var sequence = new AtomicInteger();
+        when(python.embed(anyList())).thenAnswer(invocation -> {
+            List<String> input = invocation.getArgument(0);
+            offsets.add(input.size());
+            return batch(input.stream().map(ignored -> vector(sequence.getAndIncrement())).toList());
+        });
+        doAnswer(invocation -> {
+            List<KnowledgeVectorStore.IndexedChunk> indexed = invocation.getArgument(0);
+            for (int i = 0; i < indexed.size(); i++) {
+                var chunk = indexed.get(i);
+                assertEquals("42:" + version + ":" + i, chunk.chunkId());
+                assertEquals(i, chunk.chunkIndex());
+                assertEquals(vector(i), chunk.embedding());
+            }
+            return null;
+        }).when(store).write(anyList());
+        assertEquals(19, service.indexPublishedArticle(42));
+        assertEquals(List.of(16, 3), offsets);
+        verify(store).write(anyList());
+    }
+
+    @Test
+    void refusesWritesIfTheArticleChangesAfterEmbedding() {
+        String version = MarkdownKnowledge.contentVersion("旧版本");
+        when(knowledge.preparePublishedArticle(42, 900, 120)).thenReturn(new MarkdownKnowledge.Document(
+                42, version, "markdown-chunks-v1", 900, 120,
+                List.of(new MarkdownKnowledge.Chunk(0, "text", List.of(), "旧版本", 1, 1, false))));
+        when(python.embed(List.of("旧版本"))).thenReturn(batch(List.of(vector(0))));
+        when(articles.publishedKnowledgeSources(Set.of(42L))).thenReturn(List.of(article(42L, "新版本")));
+        var stale = assertThrows(ResourceLimitException.class, () -> service.indexPublishedArticle(42));
+        assertEquals(409, stale.getHttpStatus());
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void returnsOnlyCurrentPublishedHitsInRankedOrder() {
+        when(python.embed(List.of("缓存"))).thenReturn(batch(List.of(vector(0))));
+        when(store.nearest(vector(0), 2)).thenReturn(List.of(
+                candidate(1L, "已撤回", 1), candidate(2L, "已编辑的旧版本", 0.99),
+                candidate(3L, "有效正文", 0.9), candidate(4L, "有效补充", 0.8),
+                candidate(5L, "有效但排在上限外", 0.7)));
+        when(articles.publishedKnowledgeSources(Set.of(1L, 2L, 3L, 4L, 5L)))
+                .thenReturn(List.of(article(2L, "新版本"), article(3L, "有效正文"), article(4L, "有效补充"),
+                        article(5L, "有效但排在上限外")));
+        assertEquals(List.of(3L, 4L), service.search("缓存", 2).stream().map(KnowledgeSearchService.Hit::articleId).toList());
+    }
+
+    @Test
+    void rejectsUnrelatedModelBeforeContactingElastic() {
+        when(python.embed(List.of("缓存"))).thenReturn(new PythonAiService.EmbeddingBatch(
+                "mock", "other-model", EMBEDDING_DIMENSIONS, List.of(vector(0))));
+        assertThrows(IllegalStateException.class, () -> service.search("缓存", 2));
+        verifyNoInteractions(store, articles);
+    }
+
+    private KnowledgeVectorStore.Candidate candidate(long id, String content, double score) {
+        String hash = MarkdownKnowledge.contentVersion(content);
+        var chunk = new KnowledgeVectorStore.IndexedChunk(id, hash, id + ":" + hash + ":0",
+                0, content, List.of(), 1, 1, EMBEDDING_MODEL, 1, null);
+        return new KnowledgeVectorStore.Candidate(chunk, score);
+    }
+
+    private Article article(long id, String content) {
+        return Article.create().setId(id).setContent(content);
+    }
+
+    private PythonAiService.EmbeddingBatch batch(List<List<Double>> vectors) {
+        return new PythonAiService.EmbeddingBatch("mock", EMBEDDING_MODEL, EMBEDDING_DIMENSIONS, vectors);
+    }
+
+    private List<Double> vector(int offset) {
+        var vector = new ArrayList<>(Collections.nCopies(EMBEDDING_DIMENSIONS, 0.0));
+        vector.set(offset, 1.0);
+        return vector;
+    }
+}

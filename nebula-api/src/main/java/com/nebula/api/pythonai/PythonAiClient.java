@@ -27,10 +27,6 @@ import static com.nebula.api.pythonai.PythonAiException.Kind.*;
 class PythonAiClient implements PythonAiService {
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private static final int MAX_CHUNK_RESPONSE_BYTES = 3 * 1024 * 1024;
-    private static final int EMBEDDING_DIMENSIONS = 128;
-    private static final int MAX_EMBEDDING_TEXTS = 16;
-    private static final int MAX_EMBEDDING_CHARACTERS = 360_000;
-    private static final String EMBEDDING_MODEL = "mock-feature-hash-v1";
     private final HttpClient http;
     private final ObjectMapper json;
     private final URI endpoint;

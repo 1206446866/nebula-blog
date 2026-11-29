@@ -4,6 +4,11 @@ import java.util.List;
 
 /** 启用后供 Java 内部使用的 Python 辅助服务。 */
 public interface PythonAiService {
+    String EMBEDDING_MODEL = "mock-feature-hash-v1";
+    int EMBEDDING_DIMENSIONS = 128;
+    int MAX_EMBEDDING_TEXTS = 16;
+    int MAX_EMBEDDING_CHARACTERS = 360_000;
+
     /**
      * 检查 Python 辅助服务是否能完成凭据校验和 JSON 响应。
      * @return 服务名称与健康状态

@@ -123,6 +123,11 @@ public class ElasticsearchGateway {
             throw new IllegalArgumentException("索引不属于当前应用");
     }
 
+    /** 供独立知识索引复用鉴权、连接池和单次请求预算。 */
+    <T> T execute(Function<ElasticsearchAsyncClient, CompletableFuture<T>> operation) {
+        return execute(properties.getRequestTimeoutMs(), operation);
+    }
+
     /** 为每次调用设置连接池等待、连接和读取预算，超时或线程中断时取消底层HTTP请求。 */
     private <T> T execute(int requestedMs, Function<ElasticsearchAsyncClient, CompletableFuture<T>> operation) {
         int budget = Math.max(1, Math.min(requestedMs, properties.getRequestTimeoutMs()));

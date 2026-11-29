@@ -10,6 +10,9 @@ import com.nebula.common.util.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.util.Collection;
+import java.util.List;
+
 import static com.nebula.article.entity.table.ArticleTableDef.ARTICLE;
 import static com.nebula.common.exception.code.ArticleErrorCode.ARTICLE_NOT_FOUND;
 
@@ -71,5 +74,16 @@ public class ArticleReadAccess {
                 .where(ARTICLE.ID.eq(id)).and(publishedCondition()));
         if (article == null) throw new BusinessException(ARTICLE_NOT_FOUND);
         return article;
+    }
+
+    /**
+     * 批量读取当前已发布文章的正文，供知识检索结果校验版本。
+     * @param ids 有界候选文章编号
+     * @return 仅包含编号与正文的已发布文章记录
+     */
+    public List<Article> publishedKnowledgeSources(Collection<Long> ids) {
+        if (ids.isEmpty()) return List.of();
+        return articles.selectListByQuery(QueryWrapper.create().select(ARTICLE.ID, ARTICLE.CONTENT)
+                .where(ARTICLE.ID.in(ids)).and(publishedCondition()));
     }
 }

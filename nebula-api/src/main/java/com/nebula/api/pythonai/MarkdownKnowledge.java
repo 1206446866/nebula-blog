@@ -16,6 +16,20 @@ public final class MarkdownKnowledge {
 
     private MarkdownKnowledge() {}
 
+    /**
+     * 计算原始 Markdown 的 UTF-8 SHA-256，供切分、索引和回查复用。
+     * @param markdown 文章原始正文
+     * @return 小写十六进制正文版本
+     */
+    public static String contentVersion(String markdown) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(markdown.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("无法计算文章内容版本", failure);
+        }
+    }
+
     public record Request(long articleId, String contentVersion, String markdown, int chunkSize, int overlap) {
         public Request {
             if (articleId <= 0 || contentVersion == null || !SHA256.matcher(contentVersion).matches()
@@ -31,12 +45,7 @@ public final class MarkdownKnowledge {
             if (markdown == null || markdown.length() > 2 * MAX_MARKDOWN) {
                 throw new IllegalArgumentException("文章正文或切分参数有误");
             }
-            try {
-                byte[] digest = MessageDigest.getInstance("SHA-256").digest(markdown.getBytes(StandardCharsets.UTF_8));
-                return new Request(articleId, HexFormat.of().formatHex(digest), markdown, chunkSize, overlap);
-            } catch (NoSuchAlgorithmException failure) {
-                throw new IllegalStateException("无法计算文章内容版本", failure);
-            }
+            return new Request(articleId, MarkdownKnowledge.contentVersion(markdown), markdown, chunkSize, overlap);
         }
     }
 

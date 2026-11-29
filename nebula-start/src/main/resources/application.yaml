@@ -83,6 +83,9 @@ jwt:
   expire: ${NEBULA_JWT_EXPIRE:7200000}
 
 nebula:
+  knowledge:
+    enabled: ${NEBULA_KNOWLEDGE_ENABLED:false}
+    index: ${NEBULA_KNOWLEDGE_INDEX:nebula-search-knowledge-mock-v1}
   python-ai:
     enabled: ${NEBULA_PYTHON_AI_ENABLED:false}
     port: ${NEBULA_PYTHON_AI_PORT:8095}
