@@ -13,6 +13,7 @@ import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
@@ -26,6 +27,10 @@ import static com.nebula.api.pythonai.PythonAiException.Kind.*;
 class PythonAiClient implements PythonAiService {
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private static final int MAX_CHUNK_RESPONSE_BYTES = 3 * 1024 * 1024;
+    private static final int EMBEDDING_DIMENSIONS = 128;
+    private static final int MAX_EMBEDDING_TEXTS = 16;
+    private static final int MAX_EMBEDDING_CHARACTERS = 360_000;
+    private static final String EMBEDDING_MODEL = "mock-feature-hash-v1";
     private final HttpClient http;
     private final ObjectMapper json;
     private final URI endpoint;
@@ -49,6 +54,50 @@ class PythonAiClient implements PythonAiService {
             throw new PythonAiException(INVALID_RESPONSE);
         }
         return response;
+    }
+
+    @Override
+    public EmbeddingBatch embed(List<String> texts) {
+        var batch = texts == null ? List.<String>of() : new ArrayList<>(texts);
+        validateEmbeddingInput(batch);
+        var response = exchange(jsonRequest("/internal/embedding", Map.of("texts", batch)),
+                EmbeddingBatch.class, MAX_RESPONSE_BYTES);
+        if (!"mock".equals(response.provider()) || !EMBEDDING_MODEL.equals(response.model())
+                || response.dimensions() != EMBEDDING_DIMENSIONS
+                || response.vectors() == null || response.vectors().size() != batch.size()
+                || response.vectors().stream().anyMatch(vector -> !isUnitVector(vector))) {
+            throw new PythonAiException(INVALID_RESPONSE);
+        }
+        return response;
+    }
+
+    /** 检查待发送文本的数量、Unicode 有效性和累计长度。 */
+    private void validateEmbeddingInput(List<String> texts) {
+        if (texts.isEmpty() || texts.size() > MAX_EMBEDDING_TEXTS) {
+            throw new IllegalArgumentException("每次需要提供 1 至 16 段文本");
+        }
+        var encoder = StandardCharsets.UTF_8.newEncoder();
+        int remaining = MAX_EMBEDDING_CHARACTERS;
+        for (String text : texts) {
+            if (text == null || text.length() > 2 * remaining
+                    || text.codePoints().allMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x85)
+                    || !encoder.canEncode(text)) {
+                throw new IllegalArgumentException("请输入有效文本，批次合计最多 36 万个字符");
+            }
+            remaining -= text.codePointCount(0, text.length());
+            if (remaining < 0) throw new IllegalArgumentException("批次合计最多 36 万个字符");
+        }
+    }
+
+    /** 只接受固定形状且有限、非零、归一化的向量。 */
+    private boolean isUnitVector(List<Double> vector) {
+        if (vector.size() != EMBEDDING_DIMENSIONS) return false;
+        double squaredNorm = 0;
+        for (double value : vector) {
+            if (!Double.isFinite(value) || Math.abs(value) > 1) return false;
+            squaredNorm += value * value;
+        }
+        return Math.abs(squaredNorm - 1) <= 1e-8;
     }
 
     @Override

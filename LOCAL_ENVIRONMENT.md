@@ -151,6 +151,8 @@ finally { Pop-Location }
 
 内部接口 `POST /internal/knowledge/chunk` 接收已发布文章的原始 Markdown、UTF-8 正文 SHA-256 和切分参数，同时返回处理版本、标题路径及从 1 开始的原文行范围。正文最多 12 万个 Unicode 码点，每次最多返回 512 片。Python 接口默认片长 900、重叠 120。正文片长可设为 256 至 4096，重叠最多 512 且不超过片长的一半。超出目标片长的完整代码块用 `oversized` 标记。Java 通过 `ArticleKnowledgeService` 读取并在返回前再次核对已发布正文。
 
+内部接口 `POST /internal/embedding` 接收 `texts` 数组，每批 1 至 16 段非空文本，合计最多 36 万个 Unicode 码点。当前模型标识为 `mock-feature-hash-v1`。同一输入得到相同的 128 维单位向量，返回顺序与请求相同。Java 通过 `PythonAiService.embed` 调用并校验模型、数量、维数和归一化结果。该 Mock 用于验证向量处理流程，语义检索效果由后续真实模型验收。
+
 ## 定时发布配置
 
 - 新环境需先通过MyBatis-Flex使用迁移账号执行 `database/migrations/20261023_article_publication.sql`，为文章新增计划时间、安排者、暂停原因及查询索引；已有字段时不要重复执行 `ALTER TABLE`。

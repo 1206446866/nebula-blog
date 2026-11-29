@@ -11,6 +11,9 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -166,6 +169,47 @@ class PythonAiClientTest {
     }
 
     @Test
+    void validatesEmbeddingBatchOrderShapeModelAndValues() throws IOException {
+        var codec = new ObjectMapper();
+        var first = new ArrayList<>(Collections.nCopies(128, 0.0));
+        first.set(0, 1.0);
+        var second = new ArrayList<>(Collections.nCopies(128, 0.0));
+        second.set(1, -1.0);
+        var valid = new PythonAiService.EmbeddingBatch("mock", "mock-feature-hash-v1", 128, List.of(first, second));
+        var body = new AtomicReference<>(codec.writeValueAsString(valid));
+        var received = new AtomicReference<com.fasterxml.jackson.databind.JsonNode>();
+        HttpServer server = server();
+        server.createContext("/internal/embedding", exchange -> {
+            received.set(codec.readTree(exchange.getRequestBody()).path("texts"));
+            send(exchange, 200, body.get());
+        });
+        server.start();
+        try {
+            client(server.getAddress().getPort(), 1500, TOKEN).run(context -> {
+                var service = context.getBean(PythonAiService.class);
+                var source = List.of("缓存", "连接池");
+                assertEquals(valid, service.embed(source));
+                assertEquals("缓存", received.get().get(0).textValue());
+                assertEquals("连接池", received.get().get(1).textValue());
+                assertThrows(IllegalArgumentException.class, () -> service.embed(List.of(" \u00a0")));
+                assertThrows(IllegalArgumentException.class, () -> service.embed(Collections.nCopies(17, "缓存")));
+                assertThrows(IllegalArgumentException.class, () -> service.embed(List.of("文".repeat(360_001))));
+                var wire = body.get();
+                for (String invalid : List.of(
+                        wire.replace("\"dimensions\":128", "\"dimensions\":127"),
+                        wire.replace("mock-feature-hash-v1", "another-model"),
+                        wire.replace("[[1.0,", "[[0.0,"),
+                        wire.replace("[[1.0,", "[[\"NaN\","))) {
+                    body.set(invalid);
+                    assertEquals(INVALID_RESPONSE, assertThrows(PythonAiException.class, () -> service.embed(source)).getKind());
+                }
+            });
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "NEBULA_PYTHON_AI_LIVE_TEST", matches = "1")
     void callsRunningFastApiService() {
         int port = Integer.parseInt(System.getenv().getOrDefault("NEBULA_PYTHON_AI_PORT", "8095"));
@@ -189,6 +233,13 @@ class PythonAiClientTest {
             var larger = service.chunkMarkdown(MarkdownKnowledge.Request.forArticle(43, largeMarkdown, 900, 120));
             assertTrue(larger.chunks().size() > 70);
             assertEquals(900, larger.chunks().get(0).text().codePointCount(0, larger.chunks().get(0).text().length()));
+            var inputs = List.of(document.chunks().get(1).text(), "如何设置 counter？", document.chunks().get(1).text());
+            var vectors = service.embed(inputs);
+            assertEquals(128, vectors.dimensions());
+            assertEquals(3, vectors.vectors().size());
+            assertEquals(vectors.vectors().get(0), vectors.vectors().get(2));
+            assertNotEquals(vectors.vectors().get(0), vectors.vectors().get(1));
+            assertEquals(vectors, service.embed(inputs));
         });
     }
 

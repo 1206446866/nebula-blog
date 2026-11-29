@@ -1,5 +1,10 @@
 import asyncio
 from hashlib import sha256
+import json
+import math
+import os
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -134,3 +139,46 @@ def test_rejects_excessive_overlap_and_chunk_count(service):
     response = service("POST", url, json=document_payload(headings))
     assert response.status_code == 422
     assert response.json()["detail"].startswith("文档片段过多")
+
+
+def test_embedding_is_authenticated_ordered_and_normalized(service):
+    url = "/internal/embedding"
+    texts = ["Redis 缓存", "连接池", "Redis 缓存", "CAFÉ", "Cafe\u0301", "……"]
+    assert service("POST", url, authorized=False, json={"texts": texts}).status_code == 401
+    response = service("POST", url, json={"texts": texts})
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["provider"], result["model"], result["dimensions"]) == ("mock", "mock-feature-hash-v1", 128)
+    vectors = result["vectors"]
+    assert len(vectors) == len(texts)
+    assert vectors[0] == vectors[2] and vectors[0] != vectors[1]
+    assert vectors[3] == vectors[4]
+    assert all(len(vector) == 128 and all(math.isfinite(value) for value in vector) for vector in vectors)
+    assert all(math.isclose(sum(value * value for value in vector), 1.0, rel_tol=1e-12) for vector in vectors)
+    assert service("POST", url, json={"texts": texts}).json() == result
+
+
+def test_embedding_is_repeatable_across_separate_python_processes():
+    script = (
+        'from nebula_ai.embedding import MockEmbedding; '
+        'print(MockEmbedding().embed(["缓存 Redis", "prepareStatement"]).model_dump_json())'
+    )
+    first, second = [
+        subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True, text=True, check=True, timeout=10,
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+        ).stdout
+        for seed in (123, 456)
+    ]
+    assert json.loads(first) == json.loads(second)
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [[], ["缓存"] * 17, [" \u00a0"], [123], ["甲" * 180_001, "乙" * 180_000]],
+)
+def test_embedding_rejects_invalid_or_oversized_batches(service, texts):
+    response = service("POST", "/internal/embedding", json={"texts": texts})
+    assert response.status_code == 422
+    assert response.json() == {"detail": "请求参数有误"}
