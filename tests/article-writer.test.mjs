@@ -71,6 +71,12 @@ function harness(options = {}) {
     '@/utils/http-error': httpError,
     axios: { isAxiosError },
     '@/api/writing-assistant': {
+      getWritingOptionsApi: async () => ({ data: { deepSeekAvailable: state.deepSeekAvailable === true } }),
+      prepareWritingPreviewApi: async (input, signal) => {
+        state.calls.push(['preview', input, signal])
+        const { title = '', text, tags = [] } = input
+        return { data: { previewId: 'fixture-preview', title, text, tags } }
+      },
       suggestWritingApi: async (input, signal) => {
         state.calls.push(['suggest', input, signal])
         return { data: state.suggest ? await state.suggest(input) : { text: '新建议', tags: [] } }
@@ -239,6 +245,133 @@ function attachBody(h, content = '正文', start = content.length, end = start) 
   // Vue 会代理响应式引用，此处使用与编辑器相同的输入框对象。
   return h.view.textarea.value
 }
+
+test('DeepSeek 选区只在本次预览确认后发送，取消预览和停止等待不应用内容', async () => {
+  const pending = deferred()
+  const h = harness({ deepSeekAvailable: true, suggest: () => pending.promise })
+  try {
+    h.fill()
+    attachBody(h, '私有前缀选区私有尾部', 4, 6)
+    const assistant = h.view.writingAssistant
+    assistant.open()
+    assistant.task.value = 'POLISH'
+    await settle()
+    assert.equal(assistant.deepSeekAvailable.value, true)
+    await assistant.previewRemote()
+    assert.equal(assistant.remotePreview.value.input.text, '选区')
+    assert.equal(assistant.remotePreview.value.input.title, '')
+    assert.equal(assistant.remotePreview.value.input.externalConsent, undefined)
+    assert.equal(h.state.calls.filter(([name]) => name === 'suggest').length, 0)
+    assistant.cancelRemote()
+    assert.equal(h.state.calls.filter(([name]) => name === 'suggest').length, 0)
+    await assistant.previewRemote()
+    const call = assistant.confirmRemote()
+    const [, input, signal] = h.state.calls.find(([name]) => name === 'suggest')
+    assert.equal(input.externalConsent, true)
+    assert.equal(input.text, '选区')
+    assert.equal(input.title, '')
+    assert.equal(input.previewId, 'fixture-preview')
+    assistant.stopWaiting()
+    assert.equal(signal.aborted, true)
+    pending.resolve({ text: '迟到建议', tags: [] })
+    await call
+    assert.equal(assistant.suggestion.value, undefined)
+    assert.equal(h.view.form.content, '私有前缀选区私有尾部')
+  } finally {
+    h.dispose()
+  }
+})
+
+test('编辑素材变化后需要重新同意，可应用选中的远端候选标题', async () => {
+  const h = harness({
+    deepSeekAvailable: true,
+    suggest: () => ({ text: '建议一', titles: ['建议一', '建议二'], tags: [], provider: 'deepseek' }),
+  })
+  try {
+    h.fill()
+    const assistant = h.view.writingAssistant
+    assistant.open()
+    await settle()
+    await assistant.previewRemote()
+    h.view.form.title = '改过的标题'
+    await assistant.confirmRemote()
+    assert.match(assistant.error.value, /重新预览/)
+    assert.equal(h.state.calls.filter(([name]) => name === 'suggest').length, 0)
+    await assistant.previewRemote()
+    assert.equal(assistant.remotePreview.value.input.title, '改过的标题')
+    await assistant.confirmRemote()
+    assert.equal(assistant.selectedTitle.value, '建议一')
+    assistant.selectedTitle.value = '建议二'
+    assistant.apply()
+    assert.equal(h.view.form.title, '建议二')
+  } finally {
+    h.dispose()
+  }
+})
+
+test('换选区或任务后丢弃外发预览，换号后丢弃迟到建议', async () => {
+  const pending = deferred()
+  const h = harness({ deepSeekAvailable: true, suggest: () => pending.promise })
+  try {
+    h.fill()
+    const box = attachBody(h, '前缀一段另一段', 2, 4)
+    const assistant = h.view.writingAssistant
+    assistant.open()
+    assistant.task.value = 'POLISH'
+    await settle()
+    await assistant.previewRemote()
+    box.setSelectionRange(4, 7)
+    await assistant.confirmRemote()
+    assert.match(assistant.error.value, /重新预览/)
+    assert.equal(h.state.calls.some(([name]) => name === 'suggest'), false)
+    assistant.close()
+    assistant.open()
+    await settle()
+    await assistant.previewRemote()
+    assistant.task.value = 'TITLE'
+    assert.equal(assistant.remotePreview.value, undefined)
+    await assistant.previewRemote()
+    const oldResult = assistant.confirmRemote()
+    h.state.token = 'next-author'
+    pending.resolve({ text: '旧账号建议', tags: [] })
+    await oldResult
+    assert.equal(assistant.suggestion.value, undefined)
+    assert.equal(h.view.form.title, ' New title ')
+  } finally {
+    h.dispose()
+  }
+})
+
+test('外发生成期间切换文章、退出或继续编辑，迟到建议不能应用', async () => {
+  for (const end of ['article', 'dispose', 'edit']) {
+    const pending = deferred()
+    const h = harness({ id: 12, deepSeekAvailable: true, suggest: () => pending.promise })
+    let disposed = false
+    try {
+      await settle()
+      const assistant = h.view.writingAssistant
+      assistant.open()
+      await settle()
+      await assistant.previewRemote()
+      const call = assistant.confirmRemote()
+      const signal = h.state.calls.find(([name]) => name === 'suggest')[2]
+      if (end === 'article') h.route.params.id = '13'
+      if (end === 'dispose') {
+        h.dispose()
+        disposed = true
+      }
+      if (end === 'edit') h.view.form.content += ' 新修改'
+      assert.equal(signal.aborted, end !== 'edit')
+      pending.resolve({ text: '迟到标题', tags: [] })
+      await call
+      assert.equal(assistant.suggestion.value, undefined)
+      assistant.apply()
+      assert.notEqual(h.view.form.title, '迟到标题')
+    } finally {
+      if (!disposed) h.dispose()
+    }
+  }
+})
 function typeBody(h, input, value, inputType = 'insertText') {
   h.view.beforeBodyInput({ inputType })
   input.value = value

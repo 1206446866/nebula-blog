@@ -1,6 +1,9 @@
 import {
+  getWritingOptionsApi,
+  prepareWritingPreviewApi,
   suggestWritingApi,
   type WritingSuggestion,
+  type WritingSuggestionRequest,
   type WritingTask,
 } from '@/api/writing-assistant'
 import { getHttpErrorMessage, getRetryAfterSeconds } from '@/utils/http-error'
@@ -30,6 +33,8 @@ export function useWritingAssistant(context: {
   const loading = ref(false)
   const task = ref<WritingTask>('TITLE')
   const suggestion = shallowRef<WritingSuggestion>()
+  const selectedTitle = ref('')
+  const deepSeekAvailable = ref(false)
   const error = ref('')
   const selection = shallowRef({ start: 0, end: 0, content: '' })
   const selectedText = computed(() =>
@@ -38,14 +43,24 @@ export function useWritingAssistant(context: {
       : '',
   )
   let controller: AbortController | undefined
-  const source = shallowRef<{ title: string; content: string; id: number | undefined }>()
-  const outdated = computed(
-    () =>
-      !!source.value &&
-      (source.value.id !== id.value ||
-        source.value.title !== form.title ||
-        source.value.content !== form.content),
-  )
+  let optionsController: AbortController | undefined
+  type EditorSource = { title: string; content: string; id: number | undefined }
+  const source = shallowRef<EditorSource>()
+  const remotePreview = shallowRef<{ input: WritingSuggestionRequest; source: EditorSource }>()
+  const isSelectionCurrent = () =>
+    !usesSelection(task.value) ||
+    (textarea.value?.selectionStart === selection.value.start &&
+      textarea.value?.selectionEnd === selection.value.end)
+  const isCurrent = (snapshot: EditorSource) =>
+    snapshot.id === id.value &&
+    snapshot.title === form.title &&
+    snapshot.content === form.content &&
+    isSelectionCurrent()
+  const outdated = computed(() => !!source.value && !isCurrent(source.value))
+  const titles = computed(() => {
+    if (task.value !== 'TITLE' || !suggestion.value) return []
+    return suggestion.value.titles?.length ? suggestion.value.titles : [suggestion.value.text]
+  })
   const matchingTags = computed(() => {
     if (!context.canReadTags() || task.value !== 'TAGS') return []
     const names = new Set(suggestion.value?.tags)
@@ -57,6 +72,8 @@ export function useWritingAssistant(context: {
   const canApply = computed(() => {
     if (!suggestion.value || !context.available() || outdated.value) return false
     if (task.value === 'TAGS') return matchingTags.value.length > 0
+    if (task.value === 'TITLE')
+      return !!selectedTitle.value.trim() && titles.value.includes(selectedTitle.value)
     return (
       !!suggestion.value.text.trim() &&
       (!usesSelection(task.value) || suggestion.value.text !== selectedText.value)
@@ -81,18 +98,37 @@ export function useWritingAssistant(context: {
     loading.value = false
     source.value = undefined
     suggestion.value = undefined
+    selectedTitle.value = ''
+    remotePreview.value = undefined
     error.value = ''
   }
 
   function open() {
     if (!context.available()) return
     clear()
+    deepSeekAvailable.value = false
     selection.value = {
       start: textarea.value?.selectionStart ?? 0,
       end: textarea.value?.selectionEnd ?? 0,
       content: form.content,
     }
     visible.value = true
+    void loadOptions()
+  }
+
+  /** 选项查询只发送会话凭据，未取得远端可用状态时保留本地入口。 */
+  async function loadOptions() {
+    optionsController?.abort()
+    const pending = new AbortController()
+    optionsController = pending
+    try {
+      const options = await getWritingOptionsApi(pending.signal)
+      if (optionsController === pending && visible.value && context.available()) {
+        deepSeekAvailable.value = options.data.deepSeekAvailable
+      }
+    } catch {
+      // 查询失败时默认只提供本地生成。
+    }
   }
 
   function close() {
@@ -102,60 +138,89 @@ export function useWritingAssistant(context: {
   watch(task, clear, { flush: 'sync' })
   watch(id, close, { flush: 'sync' })
   watch(
+    context.available,
+    (available) => {
+      if (!available) close()
+    },
+    { flush: 'sync' },
+  )
+  watch(
     visible,
     (opened) => {
       if (opened) return
+      optionsController?.abort()
+      optionsController = undefined
+      deepSeekAvailable.value = false
       clear()
       selection.value = { start: 0, end: 0, content: '' }
     },
     { flush: 'sync' },
   )
 
-  async function generate() {
-    if (!visible.value || loading.value || !context.available() || taskHint.value) return
-    clear()
-    const pending = new AbortController()
-    controller = pending
-    source.value = { title: form.title, content: form.content, id: id.value }
+  /** 只为当次任务准备界面上可核对的素材。 */
+  function prepare(remote: boolean) {
     const selected = usesSelection(task.value)
     // 只对常规任务截取正文开头，选区改写保持完整选区。
     const text = selected
       ? selectedText.value
       : form.content.slice(0, MATERIAL_LIMIT).replace(/[\uD800-\uDBFF]$/, '')
     const corpus = (form.title + '\n' + text).toLowerCase()
-    const tags =
-      task.value === 'TAGS'
-        ? [
-            ...new Set(
-              context.tags.value
-                .map((tag) => tag.name)
-                .filter(
-                  (name) => name.trim() && name.length <= 50 && corpus.includes(name.toLowerCase()),
-                ),
-            ),
-          ].slice(0, 20)
-        : undefined
+    let tags: string[] | undefined
+    if (task.value === 'TAGS') {
+      const available = [...new Set(context.tags.value.map((tag) => tag.name))].filter(
+        (name) => name.trim() && name.length <= 50,
+      )
+      const matching = available.filter((name) => corpus.includes(name.toLowerCase()))
+      tags = (remote ? [...new Set([...matching, ...available])] : matching).slice(0, 20)
+    }
+    const input: WritingSuggestionRequest = {
+      articleId: id.value,
+      task: task.value,
+      title: selected ? undefined : remote ? form.title.trim() : form.title,
+      text,
+      tags,
+    }
+    return { input, source: { title: form.title, content: form.content, id: id.value } }
+  }
+
+  const canGenerate = () =>
+    visible.value &&
+    !loading.value &&
+    context.available() &&
+    !taskHint.value &&
+    isSelectionCurrent()
+
+  async function generate() {
+    if (!canGenerate() || remotePreview.value) return
+    const prepared = prepare(false)
+    await requestSuggestion(prepared.input, prepared.source)
+  }
+
+  /** 先向本站核对外发素材，只有拿到当前快照的服务端预览才可确认。 */
+  async function previewRemote() {
+    if (!canGenerate() || !deepSeekAvailable.value) return
+    clear()
+    const prepared = prepare(true)
+    if (prepared.input.task === 'TAGS' && !prepared.input.tags?.length) {
+      error.value = '当前没有可提供的候选标签。'
+      return
+    }
+    const pending = new AbortController()
+    controller = pending
     loading.value = true
     try {
-      const response = await suggestWritingApi(
-        {
-          articleId: id.value,
-          task: task.value,
-          title: selected ? undefined : form.title,
-          text,
-          tags,
-        },
-        pending.signal,
-      )
-      if (controller === pending && context.available()) suggestion.value = response.data
-    } catch (cause) {
+      const { data } = await prepareWritingPreviewApi(prepared.input, pending.signal)
       if (controller !== pending || !context.available()) return
-      const status = isAxiosError(cause) ? cause.response?.status : 400
-      const retry = isAxiosError(cause)
-        ? getRetryAfterSeconds(cause.response?.headers?.['retry-after'])
-        : 0
-      error.value = getHttpErrorMessage(status, isAxiosError(cause) ? cause.response?.data : cause)
-      if (retry) error.value += '，' + retry + ' 秒后可重试'
+      if (!isCurrent(prepared.source)) {
+        error.value = '编辑素材或选区已有变化，请重新预览。'
+        return
+      }
+      remotePreview.value = {
+        source: prepared.source,
+        input: { ...prepared.input, ...data },
+      }
+    } catch (cause) {
+      if (controller === pending && context.available()) showError(cause)
     } finally {
       if (controller === pending) {
         controller = undefined
@@ -164,11 +229,68 @@ export function useWritingAssistant(context: {
     }
   }
 
+  function cancelRemote() {
+    remotePreview.value = undefined
+  }
+
+  /** 只发送本次预览快照，切换任务、文章或编辑内容后重新确认。 */
+  async function confirmRemote() {
+    const preview = remotePreview.value
+    if (!preview) return
+    if (
+      !canGenerate() ||
+      !deepSeekAvailable.value ||
+      !isCurrent(preview.source) ||
+      preview.input.task !== task.value
+    ) {
+      cancelRemote()
+      error.value = '编辑素材或任务已有变化，请重新预览。'
+      return
+    }
+    await requestSuggestion({ ...preview.input, externalConsent: true }, preview.source)
+  }
+
+  async function requestSuggestion(input: WritingSuggestionRequest, snapshot: EditorSource) {
+    clear()
+    const pending = new AbortController()
+    controller = pending
+    source.value = snapshot
+    loading.value = true
+    try {
+      const response = await suggestWritingApi(input, pending.signal)
+      if (controller === pending && context.available() && isCurrent(snapshot)) {
+        suggestion.value = response.data
+        selectedTitle.value = titles.value[0] ?? ''
+      }
+    } catch (cause) {
+      if (controller !== pending || !context.available()) return
+      showError(cause)
+    } finally {
+      if (controller === pending) {
+        controller = undefined
+        loading.value = false
+      }
+    }
+  }
+
+  function showError(cause: unknown) {
+    const status = isAxiosError(cause) ? cause.response?.status : 400
+    const retry = isAxiosError(cause)
+      ? getRetryAfterSeconds(cause.response?.headers?.['retry-after'])
+      : 0
+    error.value = getHttpErrorMessage(status, isAxiosError(cause) ? cause.response?.data : cause)
+    if (retry) error.value += '，' + retry + ' 秒后可重试'
+  }
+
   function apply() {
     if (!visible.value || !canApply.value || !suggestion.value) return
+    if (!source.value || !isCurrent(source.value)) {
+      error.value = '编辑素材或选区已有变化，请重新生成建议。'
+      return
+    }
     const text = suggestion.value.text
     if (task.value === 'TITLE') {
-      form.title = text.split('\n', 1)[0]!.trim().slice(0, 255)
+      form.title = selectedTitle.value.split('\n', 1)[0]!.trim().slice(0, 255)
       close()
       return
     }
@@ -206,6 +328,10 @@ export function useWritingAssistant(context: {
     visible,
     task,
     suggestion,
+    titles,
+    selectedTitle,
+    deepSeekAvailable,
+    remotePreview,
     loading,
     error,
     outdated,
@@ -213,7 +339,11 @@ export function useWritingAssistant(context: {
     taskHint,
     open,
     close,
+    stopWaiting: clear,
     generate,
+    previewRemote,
+    cancelRemote,
+    confirmRemote,
     apply,
   }
 }

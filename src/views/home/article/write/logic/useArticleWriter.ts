@@ -36,6 +36,9 @@ export function useArticleWriter() {
     tagIds: [] as number[],
   })
   const id = ref<number>()
+  const routeArticleId = computed(() =>
+    positiveId(route.params.id) ? Number(route.params.id) : undefined,
+  )
   const editVersion = ref(0)
   const status = ref(0)
   const scheduledPublishAt = ref<string | null>(null)
@@ -263,6 +266,7 @@ export function useArticleWriter() {
   const writingAssistantReady = computed(
     () =>
       !runtime.disposed &&
+      routeArticleId.value === id.value &&
       editorContext.isSessionCurrent() &&
       canEdit.value &&
       !loading.value &&
@@ -286,7 +290,7 @@ export function useArticleWriter() {
   watch(() => auth.getToken(), writingAssistant.close)
 
   async function loadArticle() {
-    const requestedId = positiveId(route.params.id) ? Number(route.params.id) : undefined
+    const requestedId = routeArticleId.value
     if (requestedId && requestedId === id.value && !loadError.value) return
     const run = ++runtime.generation
     writingAssistant.close()
