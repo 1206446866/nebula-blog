@@ -8,6 +8,8 @@ import com.nebula.auth.security.JwtAuthenticationEntryPoint;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
@@ -27,6 +29,8 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 @EnableMethodSecurity
 @RequiredArgsConstructor
 public class SecurityConfig {
+    private static final PathPatternRequestMatcher ARTICLE_QUESTION = PathPatternRequestMatcher.withDefaults()
+            .matcher(HttpMethod.POST, "/articles/{articleId}/questions");
 
     private final JwtAccessDeniedHandler jwtAccessDeniedHandler;
     private final JwtAuthenticationEntryPoint jwtAuthenticationEntryPoint;
@@ -53,6 +57,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // 容器错误转发只返回公开错误，不能把正文超时改写成未登录。
                         .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ERROR).permitAll()
+                        // 问答流已在初次派发通过鉴权，容器收尾时无需重新读取身份。
+                        .requestMatchers(request -> request.getDispatcherType() == jakarta.servlet.DispatcherType.ASYNC
+                                && ARTICLE_QUESTION.matches(request)).permitAll()
                         // 登录接口放行
                         .requestMatchers("/auth/login",
                                 "/auth/register",

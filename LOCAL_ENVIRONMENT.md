@@ -121,10 +121,11 @@ docker compose -f D:\DockerData\nebula-docker\docker-compose.yml ps
 - 使用迁移账号通过MyBatis-Flex执行建表脚本；应用账号只需读写权限，不授予建表权限。新环境需先建表，再使用个人主页的关注与粉丝功能；独立社区入口目前隐藏，旧地址返回首页。
 - 页面入口与使用规则见 [更新日志](更新日志.md)。
 
-## 写作助手配置
+## AI 写作与问答配置
 
 - 写作助手当前加载本地 Mock 模型，无需 API 密钥。默认模型标识为 `mock-writing-v1`，可通过 `nebula.writing-assistant.model` 设置显示标识。默认生成超时为 2000 毫秒，可通过 `nebula.writing-assistant.timeout-millis` 调整。
 - `nebula.resources.writing-assistant` 使用共享 Redis 请求窗口，默认每账号 12 次、每来源 IP 36 次，每实例最多并发 2 次，同一账号最多并发 1 次。日志保留任务、状态、耗时和估算 Token 计数，草稿素材与建议内容仅用于当前请求。
+- 文章问答使用本地 Mock，浏览器通过 SSE 接收增量。问答使用 `nebula.resources.article-question` 独立预算，默认每窗口每账号 10 次、每来源 IP 30 次，每实例最多并发 2 次。每轮使用正文前 12000 个字符与最近 4 轮已完成提问作为素材。
 
 ## 定时发布配置
 

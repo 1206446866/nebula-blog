@@ -8,8 +8,13 @@ import com.nebula.auth.security.*;
 import com.nebula.auth.service.*;
 import com.nebula.auth.util.JwtUtil;
 import com.nebula.article.controller.ArticleController;
+import com.nebula.article.controller.ArticleQuestionController;
 import com.nebula.article.controller.WritingAssistantController;
+import com.nebula.article.entity.Article;
+import com.nebula.article.service.ArticleReadAccess;
 import com.nebula.article.service.ArticleService;
+import com.nebula.article.service.impl.ArticleQuestionServiceImpl;
+import com.nebula.article.service.impl.MockArticleQuestionModel;
 import com.nebula.article.service.impl.MockWritingModel;
 import com.nebula.article.service.impl.WritingAssistantProperties;
 import com.nebula.article.service.impl.WritingAssistantServiceImpl;
@@ -249,11 +254,60 @@ class RequestProtectionSecurityTest {
         mvc.perform(get("/articles")).andExpect(status().isUnauthorized());
     }
 
+    @Test void articleQuestionsStreamOnlyGroundedContentAndReleaseThePermit() throws Exception {
+        String path = "/articles/72/questions";
+        String body = """
+                {"question":"再讲讲","previousQuestions":["Redis 如何用？","还能展开吗？"]}
+                """;
+        String article = """
+                ## 缓存
+                Redis 可以减少重复读取。
+                ## 数据库
+                MySQL 保存正文。
+                """;
+        when(context.getBean(ArticleReadAccess.class).requirePublishedArticle(72L)).thenReturn(Article.create().setContent(article));
+        var released = new CountDownLatch(1);
+        when(resources.enter(eq(ResourceGuard.Work.ARTICLE_QUESTION), anyString(), eq(42L)))
+                .thenReturn(released::countDown);
+        var stream = mvc.perform(post(path).header("Authorization", "Bearer " + token)
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(request().asyncStarted())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().contentTypeCompatibleWith("text/event-stream")).andReturn();
+        var response = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk()).andReturn().getResponse();
+        String events = response.getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(events.contains("event:delta"));
+        assertTrue(events.contains("event:sources"));
+        assertTrue(events.contains("Redis 可以减少重复读取。"));
+        assertFalse(events.contains("MySQL"));
+        assertTrue(events.contains("event:done"));
+        assertTrue(released.await(2, TimeUnit.SECONDS));
+        verify(resources).enter(eq(ResourceGuard.Work.ARTICLE_QUESTION), anyString(), eq(42L));
+        verify(resources, never()).enter(eq(ResourceGuard.Work.WRITE), anyString(), any());
+    }
+
+    @Test void privateArticlesAndUnauthorizedReadersNeverStartQuestionStreams() throws Exception {
+        String path = "/articles/72/questions";
+        String body = "{\"question\":\"总结正文\"}";
+        var readAccess = context.getBean(ArticleReadAccess.class);
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        when(context.getBean(PermissionService.class).getPermissionsByUserId(42L)).thenReturn(List.of("article:create"));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(body))
+                .andExpect(status().isForbidden()).andExpect(request().asyncNotStarted());
+        verifyNoInteractions(readAccess);
+        when(context.getBean(PermissionService.class).getPermissionsByUserId(42L)).thenReturn(List.of("article:list"));
+        when(readAccess.requirePublishedArticle(72L)).thenThrow(new BusinessException(com.nebula.common.exception.code.ArticleErrorCode.ARTICLE_NOT_FOUND));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(body))
+                .andExpect(status().isNotFound()).andExpect(request().asyncNotStarted());
+        verify(readAccess).requirePublishedArticle(72L);
+    }
+
     @Configuration(proxyBeanMethods=false)
     @EnableWebMvc @EnableWebSecurity
     @Import({SecurityConfig.class, CorsConfig.class, AuthController.class, ArticleController.class, ApiController.class, GlobalSearchController.class,
             GlobalExceptionHandler.class, WritingAssistantController.class, WritingAssistantServiceImpl.class,
-            MockWritingModel.class, WritingAssistantProperties.class})
+            MockWritingModel.class, WritingAssistantProperties.class, ArticleQuestionController.class,
+            ArticleQuestionServiceImpl.class, MockArticleQuestionModel.class, ResourceLimitProperties.class})
     static class Config {
         @Bean ObjectMapper json() { return new ObjectMapper(); }
         @Bean com.nebula.common.util.SecurityUtils securityUtils() { return new com.nebula.common.util.SecurityUtils(); }
@@ -275,6 +329,7 @@ class RequestProtectionSecurityTest {
         @Bean AuthService auth() { return mock(AuthService.class); }
         @Bean AuthAbuseProtection abuse() { return mock(AuthAbuseProtection.class); }
         @Bean ArticleService articles() { return mock(ArticleService.class); }
+        @Bean ArticleReadAccess articleReadAccess() { return mock(ArticleReadAccess.class); }
         @Bean GlobalSearchService search() { return mock(GlobalSearchService.class); }
         @Bean UserProfileFacade profiles() { return mock(UserProfileFacade.class); }
         @Bean TagHomeFacade tags() { return mock(TagHomeFacade.class); }

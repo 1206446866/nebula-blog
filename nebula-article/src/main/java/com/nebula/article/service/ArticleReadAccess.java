@@ -60,4 +60,16 @@ public class ArticleReadAccess {
         if (article == null) throw new BusinessException(ARTICLE_NOT_FOUND);
         return article;
     }
+
+    /**
+     * 读取用于公开内容派生功能的文章。仅返回已发布且未删除的正文。
+     * @param id 文章编号
+     * @return 当前已发布的文章
+     */
+    public Article requirePublishedArticle(long id) {
+        Article article = articles.selectOneByQuery(QueryWrapper.create()
+                .where(ARTICLE.ID.eq(id)).and(publishedCondition()));
+        if (article == null) throw new BusinessException(ARTICLE_NOT_FOUND);
+        return article;
+    }
 }

@@ -23,6 +23,7 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -44,6 +45,11 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Result<Void>> handleQueryTimeout(Exception e) {
         return ResponseEntity.status(503).header("Retry-After", "2").header("Cache-Control", "no-store")
                 .body(Result.error(503, "查询耗时过长，请稍后重试"));
+    }
+
+    /** 异步响应已关闭时直接结束派发，避免对断开的客户端重写响应。 */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClosedAsyncResponse() {
     }
 
     /**
