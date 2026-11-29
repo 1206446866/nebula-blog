@@ -31,7 +31,8 @@
         />
         <div class="article-layout">
           <div class="reading-column">
-            <ArticleContent :content="article.content" />
+            <p v-if="expiredReference" class="citation-note" role="status">引用版本已有变化，当前显示文章可读版本。</p>
+            <ArticleContent :content="article.content" :citation-line="citationLine" />
             <ArticleQuestionPanel v-if="article.status === 1" :key="article.id" :article-id="article.id" />
             <ArticleSeriesLinks
               :article-id="article.id"
@@ -51,7 +52,7 @@
 </template>
 
 <script setup lang="ts">
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ArticleHero from './components/ArticleHero.vue'
 import ArticleContent from './components/ArticleContent.vue'
@@ -75,6 +76,19 @@ const {
 } = useArticleDetail()
 const route = useRoute()
 
+const referenceLine = computed(() => {
+  const value = route.query.line
+  if (typeof value !== 'string' || !/^[1-9][0-9]{0,5}$/.test(value)) return undefined
+  return Number(value)
+})
+const citationLine = computed(() => {
+  const version = route.query.version
+  if (article.value?.status !== 1 || typeof article.value.editVersion !== 'number'
+    || typeof version !== 'string' || version !== String(article.value.editVersion)) return undefined
+  return referenceLine.value
+})
+const expiredReference = computed(() => referenceLine.value != null && citationLine.value == null)
+
 watch(article, (entry) => {
   if (route.name !== 'ArticleDetail') return
   const published = entry?.status === 1
@@ -87,6 +101,10 @@ watch(article, (entry) => {
 </script>
 
 <style scoped>
+.citation-note {
+  color: #c7b7e7;
+  margin: 0 0 16px;
+}
 .page {
   --reading-ink: #e7e2f1;
   --reading-muted: #9a96b0;

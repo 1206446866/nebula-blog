@@ -185,3 +185,11 @@ test('empty content remains empty', () => {
   assert.equal(renderMarkdown(null), '')
   assert.equal(renderMarkdown(undefined), '')
 })
+test('正文引用行由 Markdown 解析器产生，原文的伪造标记仍为普通文本', () => {
+  const source = '# 首节\n\n正文段落\n\n<script data-source-lines="999-999">无效内容</script>\n'
+  const html = renderMarkdown(source, true)
+  assert.match(html, /<h1 data-source-lines="1-1">首节/)
+  assert.match(html, /<p data-source-lines="3-3">正文段落/)
+  assert.doesNotMatch(html, /<script/)
+  assert.doesNotMatch(renderMarkdown(source), /<h1 data-source-lines=/)
+})

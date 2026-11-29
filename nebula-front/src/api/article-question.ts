@@ -27,7 +27,25 @@ export async function askArticleQuestion(
   signal: AbortSignal,
   receive: (event: ArticleQuestionEvent) => void,
 ) {
-  const response = await fetch(`/api/articles/${articleId}/questions`, {
+  const body = await postQuestionStream(
+    `/api/articles/${articleId}/questions`,
+    question,
+    previousQuestions,
+    token,
+    signal,
+  )
+  await readArticleQuestionStream(body, receive)
+}
+
+/** 两类问答使用相同的认证、重试提示和流响应校验。 */
+export async function postQuestionStream(
+  path: string,
+  question: string,
+  previousQuestions: string[],
+  token: string,
+  signal: AbortSignal,
+) {
+  const response = await fetch(path, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -49,15 +67,23 @@ export async function askArticleQuestion(
     )
   }
   if (!response.body || !response.headers.get('Content-Type')?.startsWith('text/event-stream')) {
-    throw new ArticleQuestionError('文章问答响应格式异常，请重试')
+    throw new ArticleQuestionError('问答响应格式异常，请重试')
   }
-  await readArticleQuestionStream(response.body, receive)
+  return response.body
 }
 
 /** 字节块可能在汉字、行尾或事件中间断开，收到完整事件后才解析。 */
 export async function readArticleQuestionStream(
   body: ReadableStream<Uint8Array>,
   receive: (event: ArticleQuestionEvent) => void,
+) {
+  await readQuestionStream(body, (type, value) => acceptEvent(type, value, receive))
+}
+
+/** 逐个读取命名 SSE 事件并限制缓存大小，断开和取消时均释放读取锁。 */
+export async function readQuestionStream(
+  body: ReadableStream<Uint8Array>,
+  receive: (type: string, value: unknown) => boolean,
 ) {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -75,12 +101,14 @@ export async function readArticleQuestionStream(
         if (line.startsWith('event:')) type = line.slice(6).trim()
         if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
         if (line !== '') continue
-        if (data.length && acceptEvent(type, data.join('\n'), receive)) return
+        const payload = data.join('\n')
+        if (payload.length > 32_768) throw new ArticleQuestionError('问答响应格式异常，请重试')
+        if (payload && receive(type, JSON.parse(payload) as unknown)) return
         type = ''
         data = []
       }
       if (buffer.length > 32_768 || data.join('\n').length > 32_768) {
-        throw new ArticleQuestionError('文章问答响应格式异常，请重试')
+        throw new ArticleQuestionError('问答响应格式异常，请重试')
       }
     }
   } finally {
@@ -89,8 +117,7 @@ export async function readArticleQuestionStream(
   }
 }
 
-function acceptEvent(type: string, json: string, receive: (event: ArticleQuestionEvent) => void) {
-  const value: unknown = JSON.parse(json)
+function acceptEvent(type: string, value: unknown, receive: (event: ArticleQuestionEvent) => void) {
   if (type === 'done') return true
   if (type === 'sources' && Array.isArray(value)) {
     const sources = value.filter(

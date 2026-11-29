@@ -17,6 +17,16 @@ const markdown = new MarkdownIt({
   },
 })
 
+// 为正文引用保留解析器给出的原始行范围，编辑器预览不使用这些标记。
+markdown.core.ruler.after('block', 'nebula_source_lines', (state) => {
+  if (!state.env.sourceLines) return
+  for (const token of state.tokens) {
+    if (token.map && !token.hidden && (token.nesting === 1 || token.type === 'fence')) {
+      token.attrSet('data-source-lines', `${token.map[0] + 1}-${token.map[1]}`)
+    }
+  }
+})
+
 const renderImage = markdown.renderer.rules.image
 markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
   const token = tokens[index]
@@ -47,13 +57,13 @@ for (const rule of ['th_open', 'td_open']) {
 }
 
 /** 文章正文与编辑器预览统一使用此 HTML 渲染入口。 */
-export function renderMarkdown(source: string | null | undefined): string {
+export function renderMarkdown(source: string | null | undefined, sourceLines = false): string {
   const content = source ?? ''
   if (!DOMPurify.isSupported) {
     return `<pre>${markdown.utils.escapeHtml(content)}</pre>`
   }
   // 最后执行安全过滤，调用方不得在此之后拼接或转换 HTML。
-  return DOMPurify.sanitize(markdown.render(content), {
+  return DOMPurify.sanitize(markdown.render(content, { sourceLines }), {
     ALLOWED_TAGS: [
       'p',
       'br',
@@ -84,7 +94,7 @@ export function renderMarkdown(source: string | null | undefined): string {
       'a',
       'img',
     ],
-    ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'start', 'align', 'data-media-path'],
+    ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'start', 'align', 'data-media-path', 'data-source-lines'],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     RETURN_TRUSTED_TYPE: false,
