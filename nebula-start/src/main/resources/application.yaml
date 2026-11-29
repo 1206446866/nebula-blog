@@ -84,6 +84,7 @@ jwt:
 
 nebula:
   knowledge:
+    question-min-similarity: ${NEBULA_KNOWLEDGE_QUESTION_MIN_SIMILARITY:0.50}
     enabled: ${NEBULA_KNOWLEDGE_ENABLED:false}
     synchronization-enabled: ${NEBULA_KNOWLEDGE_SYNC_ENABLED:false}
     index: ${NEBULA_KNOWLEDGE_INDEX:}

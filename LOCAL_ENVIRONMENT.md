@@ -176,6 +176,14 @@ python -m benchmarks.embedding --provider mock
 python -m benchmarks.embedding --provider bge-onnx --model-dir "<模型目录>"
 ```
 
+### 知识库问答
+
+从顶部导航打开「知识库」，有文章读取权限的登录用户可在全站已发布文章中提问。启用知识检索、完成索引同步后即可使用。页面发送最近四轮已完成提问辅助承接式追问，对话保留在当前页面。
+
+接口为 `POST /knowledge/questions`，与文章问答共用账号、来源及并发预算。响应通过 SSE 返回检索进度、回答与引用。当前 Mock 按原文摘录，引用以普通文本展示。回答和引用会在文章状态、编辑版本及正文摘要复核后一起发送。引用跳转时，前端仅在文章编辑版本仍匹配时定位原文行。
+
+每次最多检索 12 个候选，默认相似度门槛为 0.50，可用 `NEBULA_KNOWLEDGE_QUESTION_MIN_SIMILARITY` 设置 0 至 1 的值。去重后最多保留 5 处引用，每篇最多 2 处，引文上下文共 2400 个 Unicode 码点。
+
 ## 定时发布配置
 
 - 新环境需先通过MyBatis-Flex使用迁移账号执行 `database/migrations/20261023_article_publication.sql`，为文章新增计划时间、安排者、暂停原因及查询索引；已有字段时不要重复执行 `ALTER TABLE`。

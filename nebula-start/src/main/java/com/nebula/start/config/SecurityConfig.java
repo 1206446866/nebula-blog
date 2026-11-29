@@ -31,6 +31,8 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
     private static final PathPatternRequestMatcher ARTICLE_QUESTION = PathPatternRequestMatcher.withDefaults()
             .matcher(HttpMethod.POST, "/articles/{articleId}/questions");
+    private static final PathPatternRequestMatcher KNOWLEDGE_QUESTION = PathPatternRequestMatcher.withDefaults()
+            .matcher(HttpMethod.POST, "/knowledge/questions");
 
     private final JwtAccessDeniedHandler jwtAccessDeniedHandler;
     private final JwtAuthenticationEntryPoint jwtAuthenticationEntryPoint;
@@ -59,7 +61,7 @@ public class SecurityConfig {
                         .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ERROR).permitAll()
                         // 问答流已在初次派发通过鉴权，容器收尾时无需重新读取身份。
                         .requestMatchers(request -> request.getDispatcherType() == jakarta.servlet.DispatcherType.ASYNC
-                                && ARTICLE_QUESTION.matches(request)).permitAll()
+                                && (ARTICLE_QUESTION.matches(request) || KNOWLEDGE_QUESTION.matches(request))).permitAll()
                         // 登录接口放行
                         .requestMatchers("/auth/login",
                                 "/auth/register",

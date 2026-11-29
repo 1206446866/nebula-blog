@@ -20,6 +20,11 @@ import com.nebula.article.service.impl.WritingAssistantProperties;
 import com.nebula.article.service.impl.WritingAssistantServiceImpl;
 import com.nebula.api.controller.ApiController;
 import com.nebula.api.controller.GlobalSearchController;
+import com.nebula.api.controller.KnowledgeQuestionController;
+import com.nebula.api.knowledge.KnowledgeQuestionServiceImpl;
+import com.nebula.api.knowledge.MockKnowledgeAnswerModel;
+import com.nebula.api.pythonai.MarkdownKnowledge;
+import com.nebula.api.search.KnowledgeSearchService;
 import com.nebula.api.service.GlobalSearchService;
 import com.nebula.api.facade.*;
 import com.nebula.common.config.CorsConfig;
@@ -302,12 +307,83 @@ class RequestProtectionSecurityTest {
         verify(readAccess).requirePublishedArticle(72L);
     }
 
+    @Test void knowledgeQuestionSharesQuotaAndReturnsBoundedDistinctCurrentSources() throws Exception {
+        var articles = context.getBean(ArticleReadAccess.class);
+        var search = context.getBean(KnowledgeSearchService.class);
+        var first = Article.create().setId(71L).setTitle("线程安全").setEditVersion(2L).setContent("互斥锁保护共享变量。");
+        var second = Article.create().setId(72L).setTitle("数据库并发").setEditVersion(0L).setContent("事务中可加锁保护记录。");
+        var weak = Article.create().setId(73L).setContent("不相关片段");
+        when(articles.publishedKnowledgeSources(Set.of(71L, 72L))).thenReturn(List.of(first, second));
+        when(search.search("怎样保护共享数据？\n再讲讲", 12)).thenReturn(List.of(
+                hit(first, 0.92, 3, "互斥锁保护共享变量。"),
+                hit(first, 0.87, 3, "互斥锁保护共享变量，出现重叠。"),
+                hit(second, 0.79, 6, "事务中可加锁保护记录。"),
+                hit(weak, 0.19, 1, "不相关片段")));
+        var released = new CountDownLatch(1);
+        when(resources.enter(eq(ResourceGuard.Work.ARTICLE_QUESTION), anyString(), eq(42L))).thenReturn(released::countDown);
+        var stream = mvc.perform(post("/knowledge/questions").header("Authorization", "Bearer " + token)
+                        .contentType("application/json").content("""
+                                {"question":"再讲讲","previousQuestions":["怎样保护共享数据？","还有吗？"]}
+                                """))
+                .andExpect(status().isOk()).andExpect(request().asyncStarted())
+                .andExpect(header().string("Cache-Control", "no-store")).andReturn();
+        String events = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk()).andReturn().getResponse()
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(events.contains("event:answer") && events.contains("event:done"));
+        assertTrue(events.contains("互斥锁保护共享变量。") && events.contains("事务中可加锁保护记录。"));
+        assertTrue(events.contains("\"editVersion\":2") && events.contains("\"startLine\":6"));
+        assertFalse(events.contains("出现重叠") || events.contains("不相关片段"));
+        assertTrue(released.await(2, TimeUnit.SECONDS));
+        verify(resources).enter(eq(ResourceGuard.Work.ARTICLE_QUESTION), anyString(), eq(42L));
+        verify(resources, never()).enter(eq(ResourceGuard.Work.WRITE), anyString(), any());
+    }
+
+    @Test void knowledgeQuestionDiscardsPreparedAnswerWhenTheSourceIsWithdrawn() throws Exception {
+        var article = Article.create().setId(71L).setTitle("已撤回标题").setEditVersion(4L).setContent("不应再发送的引文");
+        var search = context.getBean(KnowledgeSearchService.class);
+        when(search.search("关于引文", 12)).thenReturn(List.of(hit(article, 0.91, 4, article.getContent())));
+        when(context.getBean(ArticleReadAccess.class).publishedKnowledgeSources(Set.of(71L)))
+                .thenReturn(List.of(article), List.of());
+        var stream = mvc.perform(post("/knowledge/questions").header("Authorization", "Bearer " + token)
+                        .contentType("application/json").content("{\"question\":\"关于引文\"}"))
+                .andExpect(request().asyncStarted()).andReturn();
+        String events = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk()).andReturn().getResponse()
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(events.contains("引用的文章在回答期间发生了变化"));
+        assertTrue(events.contains("\"sources\":[]"));
+        assertFalse(events.contains(article.getTitle()) || events.contains(article.getContent()));
+    }
+
+    @Test void knowledgeQuestionRejectsUnauthorizedUsersAndDoesNotInventAnAnswerWithoutEvidence() throws Exception {
+        String path = "/knowledge/questions";
+        String input = "{\"question\":\"查找公开资料\"}";
+        mvc.perform(post(path).contentType("application/json").content(input)).andExpect(status().isUnauthorized());
+        when(context.getBean(PermissionService.class).getPermissionsByUserId(42L)).thenReturn(List.of("article:create"));
+        mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(input))
+                .andExpect(status().isForbidden()).andExpect(request().asyncNotStarted());
+        var search = context.getBean(KnowledgeSearchService.class);
+        verifyNoInteractions(search);
+        when(context.getBean(PermissionService.class).getPermissionsByUserId(42L)).thenReturn(List.of("article:list"));
+        when(search.search("查找公开资料", 12)).thenReturn(List.of());
+        var stream = mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json").content(input))
+                .andExpect(request().asyncStarted()).andReturn();
+        String events = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk()).andReturn().getResponse()
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(events.contains("没有找到足够相关的内容") && events.contains("\"sources\":[]"));
+    }
+
+    private KnowledgeSearchService.Hit hit(Article article, double score, int line, String quote) {
+        return new KnowledgeSearchService.Hit(article.getId(), MarkdownKnowledge.contentVersion(article.getContent()),
+                Long.toString(article.getId()), 0, quote, List.of("并发"), line, line + 2, score);
+    }
+
     @Configuration(proxyBeanMethods=false)
     @EnableWebMvc @EnableWebSecurity
     @Import({SecurityConfig.class, CorsConfig.class, AuthController.class, ArticleController.class, ApiController.class, GlobalSearchController.class,
             GlobalExceptionHandler.class, WritingAssistantController.class, WritingAssistantServiceImpl.class,
             MockWritingModel.class, WritingAssistantProperties.class, ArticleQuestionController.class,
-            ArticleQuestionServiceImpl.class, MockArticleQuestionModel.class, ResourceLimitProperties.class})
+            ArticleQuestionServiceImpl.class, MockArticleQuestionModel.class, ResourceLimitProperties.class,
+            KnowledgeQuestionController.class, KnowledgeQuestionServiceImpl.class, MockKnowledgeAnswerModel.class})
     static class Config {
         @Bean ObjectMapper json() { return new ObjectMapper(); }
         @Bean com.nebula.common.util.SecurityUtils securityUtils() { return new com.nebula.common.util.SecurityUtils(); }
@@ -331,6 +407,7 @@ class RequestProtectionSecurityTest {
         @Bean ArticleService articles() { return mock(ArticleService.class); }
         @Bean ArticleReadAccess articleReadAccess() { return mock(ArticleReadAccess.class); }
         @Bean GlobalSearchService search() { return mock(GlobalSearchService.class); }
+        @Bean KnowledgeSearchService knowledgeSearch() { return mock(KnowledgeSearchService.class); }
         @Bean UserProfileFacade profiles() { return mock(UserProfileFacade.class); }
         @Bean TagHomeFacade tags() { return mock(TagHomeFacade.class); }
     }

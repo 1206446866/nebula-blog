@@ -9,10 +9,10 @@ import com.nebula.common.exception.ResourceLimitException;
 import com.nebula.common.security.DatabaseReadBudget;
 import com.nebula.common.security.ResourceGuard;
 import com.nebula.common.security.ResourceLimitProperties;
+import com.nebula.common.util.SseTask;
 import com.nebula.media.service.MediaService;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -21,7 +21,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -60,7 +59,9 @@ public class ArticleQuestionServiceImpl implements ArticleQuestionService {
                 content = articles.requirePublishedArticle(articleId).getContent();
                 DatabaseReadBudget.remainingSeconds();
             }
-            return startStream(request, passages(content), permit);
+            var excerpts = passages(content);
+            return SseTask.start(workers, STREAM_TIMEOUT_MILLIS, permit,
+                    emitter -> streamAnswer(emitter, request, excerpts));
         } catch (RejectedExecutionException failure) {
             permit.close();
             throw new ResourceLimitException(503, 1, "文章问答繁忙，请稍后重试");
@@ -111,31 +112,6 @@ public class ArticleQuestionServiceImpl implements ArticleQuestionService {
                 : text.substring(0, text.offsetByCodePoints(0, limit - 1)).stripTrailing() + "…";
     }
 
-    /** 客户端断开、流超时、生成完成及提交失败时均释放名额。 */
-    private SseEmitter startStream(ArticleQuestionRequest request, List<Passage> passages, ResourceGuard.Permit permit) {
-        var emitter = new SseEmitter(STREAM_TIMEOUT_MILLIS);
-        var task = new FutureTask<Void>(() -> {
-            try {
-                streamAnswer(emitter, request, passages);
-            } finally {
-                permit.close();
-            }
-            return null;
-        });
-        Runnable cancel = () -> {
-            task.cancel(true);
-            permit.close();
-        };
-        emitter.onCompletion(cancel);
-        emitter.onError(failure -> cancel.run());
-        emitter.onTimeout(() -> {
-            cancel.run();
-            emitter.complete();
-        });
-        workers.execute(task);
-        return emitter;
-    }
-
     /** 分段发送本地回答，写入失败交由容器处理断连。 */
     private void streamAnswer(SseEmitter emitter, ArticleQuestionRequest request, List<Passage> passages) {
         try {
@@ -146,12 +122,12 @@ public class ArticleQuestionServiceImpl implements ArticleQuestionService {
                 if (Thread.currentThread().isInterrupted()) return;
                 int count = Math.min(12, text.codePointCount(offset, text.length()));
                 int end = text.offsetByCodePoints(offset, count);
-                send(emitter, "delta", Map.of("text", text.substring(offset, end)));
+                SseTask.send(emitter, "delta", Map.of("text", text.substring(offset, end)));
                 offset = end;
                 if (offset < text.length()) Thread.sleep(30);
             }
-            send(emitter, "sources", answer.sources());
-            send(emitter, "done", Map.of("provider", "mock"));
+            SseTask.send(emitter, "sources", answer.sources());
+            SseTask.send(emitter, "done", Map.of("provider", "mock"));
             emitter.complete();
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
@@ -160,17 +136,12 @@ public class ArticleQuestionServiceImpl implements ArticleQuestionService {
         } catch (RuntimeException failure) {
             log.warn("文章问答流终止 type={}", failure.getClass().getSimpleName());
             try {
-                send(emitter, "error", Map.of("message", "暂时无法完成文章问答，请稍后重试"));
+                SseTask.send(emitter, "error", Map.of("message", "暂时无法完成文章问答，请稍后重试"));
                 emitter.complete();
             } catch (IOException | IllegalStateException ignored) {
                 // 连接关闭后无需重发。
             }
         }
-    }
-
-    /** 统一以 JSON 数据发送命名事件。 */
-    private void send(SseEmitter emitter, String event, Object data) throws IOException {
-        emitter.send(SseEmitter.event().name(event).data(data, MediaType.APPLICATION_JSON));
     }
 
     /** 应用关闭时中断所有问答任务。 */

@@ -79,11 +79,11 @@ public class ArticleReadAccess {
     /**
      * 批量读取当前已发布文章的正文，供知识检索结果校验版本。
      * @param ids 有界候选文章编号
-     * @return 仅包含编号与正文的已发布文章记录
+     * @return 包含编号、标题、正文与编辑版本的已发布文章记录
      */
     public List<Article> publishedKnowledgeSources(Collection<Long> ids) {
         if (ids.isEmpty()) return List.of();
-        return articles.selectListByQuery(QueryWrapper.create().select(ARTICLE.ID, ARTICLE.CONTENT)
+        return articles.selectListByQuery(QueryWrapper.create().select(ARTICLE.ID, ARTICLE.TITLE, ARTICLE.CONTENT, ARTICLE.EDIT_VERSION)
                 .where(ARTICLE.ID.in(ids)).and(publishedCondition()));
     }
 }
