@@ -83,6 +83,11 @@ jwt:
   expire: ${NEBULA_JWT_EXPIRE:7200000}
 
 nebula:
+  python-ai:
+    enabled: ${NEBULA_PYTHON_AI_ENABLED:false}
+    port: ${NEBULA_PYTHON_AI_PORT:8095}
+    timeout-millis: ${NEBULA_PYTHON_AI_TIMEOUT_MILLIS:1500}
+    token: ${NEBULA_PYTHON_AI_TOKEN:}
   search:
     backend: ${NEBULA_SEARCH_BACKEND:elasticsearch}
     endpoint: ${NEBULA_ES_ENDPOINT:http://127.0.0.1:9200}

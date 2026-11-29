@@ -127,6 +127,28 @@ docker compose -f D:\DockerData\nebula-docker\docker-compose.yml ps
 - `nebula.resources.writing-assistant` 使用共享 Redis 请求窗口，默认每账号 12 次、每来源 IP 36 次，每实例最多并发 2 次，同一账号最多并发 1 次。日志保留任务、状态、耗时和估算 Token 计数，草稿素材与建议内容仅用于当前请求。
 - 文章问答使用本地 Mock，浏览器通过 SSE 接收增量。问答使用 `nebula.resources.article-question` 独立预算，默认每窗口每账号 10 次、每来源 IP 30 次，每实例最多并发 2 次。每轮使用正文前 12000 个字符与最近 4 轮已完成提问作为素材。
 
+## Python AI 辅助服务
+
+`nebula-ai-python` 是独立的 FastAPI 工程。使用 Python 3.15.2，从仓库根目录创建项目虚拟环境、安装依赖并运行 Python 测试。在 PyCharm 中打开该目录时，可选择其中的 `.venv/Scripts/python.exe` 作为项目解释器。
+
+```powershell
+& 'D:/python/3.15.2/python.exe' -m venv nebula-ai-python/.venv
+& './nebula-ai-python/.venv/Scripts/python.exe' -m pip install -r nebula-ai-python/requirements-dev.txt
+Push-Location nebula-ai-python
+try { & './.venv/Scripts/python.exe' -m pytest -q }
+finally { Pop-Location }
+```
+
+本机联调时，在两个进程的环境中分别设置相同的 `NEBULA_PYTHON_AI_TOKEN`。共享凭据使用 32 至 128 位的随机 URL 安全字符。Python 默认用以下命令在前台监听回环地址，联调结束后按 `Ctrl+C` 关闭。
+
+```powershell
+& './nebula-ai-python/.venv/Scripts/python.exe' -m uvicorn nebula_ai.app:create_app --factory --app-dir nebula-ai-python --host 127.0.0.1 --port 8095 --no-access-log
+```
+
+- Java 进程设置 `NEBULA_PYTHON_AI_ENABLED=true` 后才注册辅助客户端。默认连接 `127.0.0.1:8095`，完整响应默认等待 1500 毫秒，可分别用 `NEBULA_PYTHON_AI_PORT` 和 `NEBULA_PYTHON_AI_TIMEOUT_MILLIS` 配置。
+- 健康检查与文本整理分别使用 `GET /internal/health` 和 `POST /internal/text/normalize`，均需携带服务凭据。写作助手与文章问答继续使用 Java 内的 Mock。
+- Python 已运行时，在 Java 测试进程设置 `NEBULA_PYTHON_AI_LIVE_TEST=1`，可用 `mvn -pl nebula-api -am -Dtest=PythonAiClientTest -Dsurefire.failIfNoSpecifiedTests=false test` 执行真实联调及 Java 客户端回归测试。
+
 ## 定时发布配置
 
 - 新环境需先通过MyBatis-Flex使用迁移账号执行 `database/migrations/20261023_article_publication.sql`，为文章新增计划时间、安排者、暂停原因及查询索引；已有字段时不要重复执行 `ALTER TABLE`。
