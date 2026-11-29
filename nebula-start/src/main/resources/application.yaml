@@ -85,6 +85,7 @@ jwt:
 nebula:
   knowledge:
     enabled: ${NEBULA_KNOWLEDGE_ENABLED:false}
+    synchronization-enabled: ${NEBULA_KNOWLEDGE_SYNC_ENABLED:false}
     index: ${NEBULA_KNOWLEDGE_INDEX:nebula-search-knowledge-mock-v1}
   python-ai:
     enabled: ${NEBULA_PYTHON_AI_ENABLED:false}

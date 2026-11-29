@@ -153,10 +153,12 @@ finally { Pop-Location }
 
 内部接口 `POST /internal/embedding` 接收 `texts` 数组，每批 1 至 16 段非空文本，合计最多 36 万个 Unicode 码点。当前模型标识为 `mock-feature-hash-v1`。同一输入得到相同的 128 维单位向量，返回顺序与请求相同。Java 通过 `PythonAiService.embed` 调用并校验模型、数量、维数和归一化结果。该 Mock 用于验证向量处理流程，语义检索效果由后续真实模型验收。
 
-知识向量检索联调时，同时设置 `NEBULA_PYTHON_AI_ENABLED=true` 和 `NEBULA_KNOWLEDGE_ENABLED=true`。Java 复用现有 ES 连接，在首次显式调用 `KnowledgeSearchService.indexPublishedArticle` 时创建独立索引 `nebula-search-knowledge-mock-v1`。测试可用 `NEBULA_KNOWLEDGE_INDEX` 指定带 12 位小写十六进制后缀的独立索引。ES 账号需要该索引的读写及映射管理权限。
+知识向量检索联调时，同时设置 `NEBULA_PYTHON_AI_ENABLED=true` 和 `NEBULA_KNOWLEDGE_ENABLED=true`。Java 复用现有 ES 连接，首次写入时创建独立索引 `nebula-search-knowledge-mock-v1`。测试可用 `NEBULA_KNOWLEDGE_INDEX` 指定带 12 位小写十六进制后缀的独立索引。ES 账号需要该索引的读写及映射管理权限。
 
-- `KnowledgeSearchService.search` 按余弦相似度检索，最多返回 20 片。Java 回查已发布状态和正文版本，候选失效时可能少于请求数量。
-- 手动写入使用文章编号、正文版本与片段顺序组成固定编号。同版本批量写入可重复执行。索引生命周期与旧版本清理由后续阶段处理。
+- `KnowledgeSearchService.search` 按余弦相似度检索，最多返回 20 片。Java 回查发布状态、正文版本和已经确认的同步代次，候选失效时可能少于请求数量。
+- 启用自动同步前，用 Java 17 和项目运行类路径执行 `java -Dfile.encoding=UTF-8 -cp "<项目运行类路径>" scripts/ApplySearchMigration.java nebula_blog knowledge`。迁移安装知识任务表及文章事务触发器，并把已有已发布文章加入队列。确认迁移完成后，再设置 `NEBULA_KNOWLEDGE_SYNC_ENABLED=true`。三个开关默认关闭。
+- 发布、修改已发布正文、撤回和删除会随文章事务记录任务。后台每轮处理一篇，失败后按 2、8、30、90 秒退避，累计 5 次失败后等待文章变更或管理员重建。应用重启后继续处理持久任务，意外退出留下的领取记录会在租约到期后释放。
+- 超级管理员可通过 `GET /search/knowledge/index/status` 查询积压和失败分类，通过 `POST /search/knowledge/index/rebuild` 请求从 MySQL 重新处理已跟踪文章。重建可以恢复丢失的索引，也会重新安排重试耗尽的任务。等待 `enqueueingRebuild` 为 `false` 且 `pending` 为 `0` 确认完成。
 
 ## 定时发布配置
 

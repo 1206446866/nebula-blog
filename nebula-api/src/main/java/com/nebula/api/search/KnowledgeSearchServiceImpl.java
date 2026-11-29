@@ -11,10 +11,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import static com.nebula.api.pythonai.PythonAiService.*;
@@ -24,13 +26,15 @@ class KnowledgeSearchServiceImpl implements KnowledgeSearchService {
     private final ArticleKnowledgeService knowledge;
     private final PythonAiService python;
     private final ArticleReadAccess articles;
+    private final KnowledgeSyncStore tasks;
 
     KnowledgeSearchServiceImpl(KnowledgeVectorStore store, ArticleKnowledgeService knowledge,
-                               PythonAiService python, ArticleReadAccess articles) {
+                               PythonAiService python, ArticleReadAccess articles, KnowledgeSyncStore tasks) {
         this.store = store;
         this.knowledge = knowledge;
         this.python = python;
         this.articles = articles;
+        this.tasks = tasks;
     }
 
     @Override
@@ -39,22 +43,55 @@ class KnowledgeSearchServiceImpl implements KnowledgeSearchService {
         if (articleId < 1) throw new IllegalArgumentException("文章编号非法");
         var document = knowledge.preparePublishedArticle(articleId, 900, 120);
         if (document.chunks().isEmpty()) return 0;
-        var vectors = embedChunks(document.chunks());
-        if (document.articleId() != articleId
-                || !document.contentVersion().equals(publishedVersions(Set.of(articleId)).get(articleId))) {
+        var indexed = vectorize(document, 0);
+        if (!stillPublished(articleId, document)) {
             throw new ResourceLimitException(409, 1, "文章正文或发布状态已变化，请重新处理");
         }
+        store.write(indexed);
+        return indexed.size();
+    }
+
+    /** 已发布文章写入当前代次，撤回和删除只清理。任何清理都不能波及更新的代次。 */
+    boolean synchronize(long articleId, long generation, BooleanSupplier current) {
+        if (!current.getAsBoolean()) return false;
+        String markdown;
+        try (var budget = DatabaseReadBudget.open(2)) {
+            var sources = articles.publishedKnowledgeSources(Set.of(articleId));
+            markdown = sources.isEmpty() ? null : Objects.toString(sources.get(0).getContent(), "");
+            DatabaseReadBudget.remainingSeconds();
+        }
+        if (markdown == null) {
+            if (!current.getAsBoolean()) return false;
+            store.removeOlder(articleId, generation, true);
+            return true;
+        }
+        var document = python.chunkMarkdown(MarkdownKnowledge.Request.forArticle(articleId, markdown, 900, 120));
+        var indexed = vectorize(document, generation);
+        if (!stillPublished(articleId, document) || !current.getAsBoolean()) return false;
+        if (!indexed.isEmpty()) store.write(indexed);
+        store.removeOlder(articleId, generation, indexed.isEmpty());
+        return true;
+    }
+
+    /** 统一构造片段；受管理的代次使用独立的物理文档编号。 */
+    private List<KnowledgeVectorStore.IndexedChunk> vectorize(MarkdownKnowledge.Document document, long generation) {
+        var vectors = embedChunks(document.chunks());
         long indexedAt = System.currentTimeMillis();
         var indexed = new ArrayList<KnowledgeVectorStore.IndexedChunk>();
         for (int index = 0; index < document.chunks().size(); index++) {
             var chunk = document.chunks().get(index);
-            indexed.add(new KnowledgeVectorStore.IndexedChunk(articleId, document.contentVersion(),
-                    chunkId(articleId, document.contentVersion(), chunk.index()), chunk.index(),
+            indexed.add(new KnowledgeVectorStore.IndexedChunk(document.articleId(), document.contentVersion(),
+                    chunkId(document.articleId(), document.contentVersion(), chunk.index()), chunk.index(),
                     chunk.text(), chunk.headings(), chunk.startLine(), chunk.endLine(), EMBEDDING_MODEL,
-                    indexedAt, vectors.get(index)));
+                    indexedAt, vectors.get(index), generation));
         }
-        store.write(indexed);
-        return indexed.size();
+        return indexed;
+    }
+
+    /** 写入前复核当前发布正文与已向量化版本一致。 */
+    private boolean stillPublished(long articleId, MarkdownKnowledge.Document document) {
+        return document.articleId() == articleId
+                && document.contentVersion().equals(publishedVersions(Set.of(articleId)).get(articleId));
     }
 
     @Override
@@ -66,15 +103,27 @@ class KnowledgeSearchServiceImpl implements KnowledgeSearchService {
         var candidates = store.nearest(vector, topK);
         Set<Long> ids = candidates.stream().map(hit -> hit.chunk().articleId()).filter(id -> id > 0)
                 .collect(Collectors.toSet());
-        var versions = publishedVersions(ids);
+        Set<Long> managed = candidates.stream().map(KnowledgeVectorStore.Candidate::chunk)
+                .filter(chunk -> chunk.articleId() > 0 && chunk.generation() > 0)
+                .map(KnowledgeVectorStore.IndexedChunk::articleId).collect(Collectors.toSet());
+        Map<Long, Long> applied;
+        Map<Long, String> versions;
+        try (var budget = DatabaseReadBudget.open(2)) {
+            versions = publishedVersions(ids);
+            applied = managed.isEmpty() ? Map.of() : tasks.applied(managed);
+            DatabaseReadBudget.remainingSeconds();
+        }
         var result = new ArrayList<Hit>();
+        var seen = new HashSet<String>();
         for (var candidate : candidates) {
             var chunk = candidate.chunk();
             String version = versions.get(chunk.articleId());
             if (version == null || !version.equals(chunk.contentVersion())
                     || !chunkId(chunk.articleId(), version, chunk.chunkIndex()).equals(chunk.chunkId())
                     || chunk.chunkIndex() < 0 || chunk.content() == null || chunk.headingPath() == null || chunk.startLine() < 1
-                    || chunk.endLine() < chunk.startLine()) continue;
+                    || chunk.endLine() < chunk.startLine()
+                    || (chunk.generation() > 0 && !Objects.equals(applied.get(chunk.articleId()), chunk.generation()))
+                    || !seen.add(chunk.chunkId())) continue;
             result.add(new Hit(chunk.articleId(), version, chunk.chunkId(), chunk.chunkIndex(), chunk.content(),
                     chunk.headingPath(), chunk.startLine(), chunk.endLine(), candidate.similarity()));
             if (result.size() == topK) break;

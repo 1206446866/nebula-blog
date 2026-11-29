@@ -1,10 +1,12 @@
 package com.nebula.api.search;
 
 import co.elastic.clients.elasticsearch._types.Refresh;
+import co.elastic.clients.elasticsearch._types.Conflicts;
 import co.elastic.clients.elasticsearch._types.mapping.DenseVectorElementType;
 import co.elastic.clients.elasticsearch._types.mapping.DenseVectorIndexOptionsType;
 import co.elastic.clients.elasticsearch._types.mapping.DenseVectorSimilarity;
 import co.elastic.clients.elasticsearch._types.mapping.DynamicMapping;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 import co.elastic.clients.json.JsonData;
 import com.nebula.common.exception.ResourceLimitException;
@@ -31,7 +33,11 @@ class KnowledgeVectorStore {
 
     record IndexedChunk(long articleId, String contentVersion, String chunkId, int chunkIndex, String content,
                         List<String> headingPath, int startLine, int endLine, String embeddingModel,
-                        long indexedAt, List<Double> embedding) {}
+                        long indexedAt, List<Double> embedding, long generation) {
+        String documentId() {
+            return generation == 0 ? chunkId : chunkId + ":" + generation;
+        }
+    }
 
     record Candidate(IndexedChunk chunk, double similarity) {}
 
@@ -39,10 +45,33 @@ class KnowledgeVectorStore {
     void write(List<IndexedChunk> documents) {
         ensureIndex();
         var operations = documents.stream().map(chunk -> BulkOperation.of(op -> op.index(request ->
-                request.index(index).id(chunk.chunkId()).document(chunk)))).toList();
+                request.index(index).id(chunk.documentId()).document(chunk)))).toList();
         var response = es.execute(client -> client.bulk(request -> request.operations(operations).refresh(Refresh.WaitFor)));
         if (response.errors() || response.items().size() != documents.size()) {
             throw new ResourceLimitException(503, 2, "部分知识片段写入失败，请重试");
+        }
+    }
+
+    /** 仅清理指定文章的旧代次。撤回、删除和空正文还清理当前代次。 */
+    void removeOlder(long articleId, long generation, boolean includeCurrent) {
+        if (!exists()) return;
+        verifyMapping();
+        Query older = Query.of(query -> query.range(range -> range.untyped(bound -> {
+            bound.field("generation");
+            return includeCurrent ? bound.lte(JsonData.of(generation)) : bound.lt(JsonData.of(generation));
+        })));
+        var response = es.execute(client -> client.deleteByQuery(request -> request.index(index)
+                .ignoreUnavailable(true).conflicts(Conflicts.Proceed).refresh(true).scrollSize(512L)
+                .timeout(timeout -> timeout.time("2s")).searchTimeout(timeout -> timeout.time("2s"))
+                .query(query -> query.bool(bool -> bool
+                        .filter(filter -> filter.term(term -> term.field("articleId").value(articleId)))
+                        .filter(filter -> filter.bool(versions -> versions.minimumShouldMatch("1")
+                                .should(older)
+                                .should(legacy -> legacy.bool(missing -> missing.mustNot(
+                                        field -> field.exists(exists -> exists.field("generation")))))))))));
+        if (Boolean.TRUE.equals(response.timedOut()) || !response.failures().isEmpty()
+                || (response.versionConflicts() != null && response.versionConflicts() > 0)) {
+            throw ElasticsearchGateway.unavailable();
         }
     }
 
@@ -61,7 +90,7 @@ class KnowledgeVectorStore {
         if (response.timedOut() || response.shards().failed().intValue() > 0) throw ElasticsearchGateway.unavailable();
         return response.hits().hits().stream()
                 .filter(hit -> hit.source() != null && hit.score() != null && Double.isFinite(hit.score())
-                        && Objects.equals(hit.id(), hit.source().chunkId())
+                        && hit.source().generation() >= 0 && Objects.equals(hit.id(), hit.source().documentId())
                         && EMBEDDING_MODEL.equals(hit.source().embeddingModel()))
                 .map(hit -> new Candidate(hit.source(), Math.max(-1, Math.min(1, 2 * hit.score() - 1))))
                 .toList();
@@ -76,6 +105,7 @@ class KnowledgeVectorStore {
                         .mappings(mapping -> mapping.dynamic(DynamicMapping.Strict)
                                 .meta("embeddingModel", JsonData.of(EMBEDDING_MODEL))
                                 .properties("articleId", field -> field.long_(number -> number))
+                                .properties("generation", field -> field.long_(number -> number))
                                 .properties("contentVersion", field -> field.keyword(keyword -> keyword))
                                 .properties("chunkId", field -> field.keyword(keyword -> keyword))
                                 .properties("chunkIndex", field -> field.integer(number -> number))
@@ -95,24 +125,31 @@ class KnowledgeVectorStore {
                 if (!exists()) throw failure;
             }
         }
-        verifyMapping();
+        if (!verifyMapping()) {
+            // 允许就地升级旧版知识索引，保留已有文档和逻辑片段编号。
+            var updated = es.execute(client -> client.indices().putMapping(request -> request.index(index)
+                    .properties("generation", field -> field.long_(number -> number))));
+            if (!updated.acknowledged()) throw ElasticsearchGateway.unavailable();
+        }
     }
 
     /** 只接受本名物理索引及匹配的模型、维数和评分方式。 */
-    private void verifyMapping() {
+    private boolean verifyMapping() {
         var result = es.execute(client -> client.indices().getMapping(request -> request.index(index))).result();
         var entry = result.get(index);
         if (entry != null && result.size() == 1) {
             var mapping = entry.mappings();
             var model = mapping.meta().get("embeddingModel");
             var field = mapping.properties().get("embedding");
+            var generation = mapping.properties().get("generation");
             if (model != null && model.toJson() instanceof JsonString label && EMBEDDING_MODEL.equals(label.getString())
                     && field != null && field.isDenseVector()) {
                 var vector = field.denseVector();
                 if (Integer.valueOf(EMBEDDING_DIMENSIONS).equals(vector.dims()) && Boolean.TRUE.equals(vector.index())
                         && vector.similarity() == DenseVectorSimilarity.Cosine
                         && (vector.elementType() == null || vector.elementType() == DenseVectorElementType.Float)
-                        && vector.indexOptions() != null && vector.indexOptions().type() == DenseVectorIndexOptionsType.Hnsw) return;
+                        && vector.indexOptions() != null && vector.indexOptions().type() == DenseVectorIndexOptionsType.Hnsw
+                        && (generation == null || generation.isLong())) return generation != null;
             }
         }
         throw new IllegalStateException("知识索引映射与当前向量模型不一致");

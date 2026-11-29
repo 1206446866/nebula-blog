@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
@@ -25,7 +26,8 @@ class KnowledgeSearchServiceTest {
     private final ArticleKnowledgeService knowledge = mock(ArticleKnowledgeService.class);
     private final PythonAiService python = mock(PythonAiService.class);
     private final ArticleReadAccess articles = mock(ArticleReadAccess.class);
-    private final KnowledgeSearchService service = new KnowledgeSearchServiceImpl(store, knowledge, python, articles);
+    private final KnowledgeSyncStore tasks = mock(KnowledgeSyncStore.class);
+    private final KnowledgeSearchServiceImpl service = new KnowledgeSearchServiceImpl(store, knowledge, python, articles, tasks);
 
     @Test
     void writesStableChunkIdsInEmbeddingOrderAcrossBatches() {
@@ -94,11 +96,74 @@ class KnowledgeSearchServiceTest {
         verifyNoInteractions(store, articles);
     }
 
+    @Test
+    void editOrWithdrawalDuringEmbeddingCannotWriteStaleVectors() {
+        var document = document("原正文");
+        when(articles.publishedKnowledgeSources(Set.of(42L))).thenReturn(List.of(article(42, "原正文")));
+        when(python.chunkMarkdown(any())).thenReturn(document);
+        when(python.embed(List.of("原正文"))).thenReturn(batch(List.of(vector(0))));
+        var checks = new AtomicInteger();
+        assertFalse(service.synchronize(42, 3, () -> checks.getAndIncrement() == 0));
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void withdrawalOnlyRemovesCurrentAndPreviousGenerations() {
+        when(articles.publishedKnowledgeSources(Set.of(42L))).thenReturn(List.of());
+        assertTrue(service.synchronize(42, 3, () -> true));
+        verify(store).removeOlder(42, 3, true);
+        verifyNoMoreInteractions(store);
+        verifyNoInteractions(python);
+    }
+
+    @Test
+    void managedWritesUseStablePhysicalIdsAndPreserveNewerGenerations() {
+        String source = "当前正文";
+        when(articles.publishedKnowledgeSources(Set.of(42L))).thenReturn(List.of(article(42, source)));
+        when(python.chunkMarkdown(any())).thenReturn(document(source));
+        when(python.embed(List.of(source))).thenReturn(batch(List.of(vector(0))));
+        var expected = candidate(42L, source, 1, 6).chunk();
+        doAnswer(invocation -> {
+            List<KnowledgeVectorStore.IndexedChunk> chunks = invocation.getArgument(0);
+            assertEquals(expected.documentId(), chunks.get(0).documentId());
+            assertEquals(expected.chunkId(), chunks.get(0).chunkId());
+            return null;
+        }).when(store).write(anyList());
+        assertTrue(service.synchronize(42, 6, () -> true));
+        assertTrue(service.synchronize(42, 6, () -> true));
+        var order = inOrder(store);
+        order.verify(store).write(anyList());
+        order.verify(store).removeOlder(42, 6, false);
+        order.verify(store).write(anyList());
+        order.verify(store).removeOlder(42, 6, false);
+    }
+
+    @Test
+    void evenIdenticalTextMustMatchTheAppliedGenerationAndIsReturnedOnlyOnce() {
+        String source = "相同正文";
+        when(python.embed(List.of(source))).thenReturn(batch(List.of(vector(0))));
+        when(articles.publishedKnowledgeSources(Set.of(42L))).thenReturn(List.of(article(42, source)));
+        when(store.nearest(vector(0), 2)).thenReturn(List.of(candidate(42L, source, 1, 7),
+                candidate(42L, source, 0.9, 8), candidate(42L, source, 0.8, 8)));
+        when(tasks.applied(Set.of(42L))).thenReturn(Map.of(), Map.of(42L, 8L));
+        assertTrue(service.search(source, 2).isEmpty());
+        assertEquals(1, service.search(source, 2).size());
+    }
+
     private KnowledgeVectorStore.Candidate candidate(long id, String content, double score) {
+        return candidate(id, content, score, 0);
+    }
+
+    private KnowledgeVectorStore.Candidate candidate(long id, String content, double score, long generation) {
         String hash = MarkdownKnowledge.contentVersion(content);
         var chunk = new KnowledgeVectorStore.IndexedChunk(id, hash, id + ":" + hash + ":0",
-                0, content, List.of(), 1, 1, EMBEDDING_MODEL, 1, null);
+                0, content, List.of(), 1, 1, EMBEDDING_MODEL, 1, null, generation);
         return new KnowledgeVectorStore.Candidate(chunk, score);
+    }
+
+    private MarkdownKnowledge.Document document(String source) {
+        return new MarkdownKnowledge.Document(42, MarkdownKnowledge.contentVersion(source), "markdown-chunks-v1", 900, 120,
+                List.of(new MarkdownKnowledge.Chunk(0, "text", List.of(), source, 1, 1, false)));
     }
 
     private Article article(long id, String content) {
