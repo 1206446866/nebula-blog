@@ -19,6 +19,8 @@ import static com.nebula.common.exception.code.ArticleErrorCode.*;
 @Service
 @RequiredArgsConstructor
 public class ArticleRevisionServiceImpl implements ArticleRevisionService {
+    private static final int HISTORY_LIMIT = 30;
+    private static final int PRUNE_BATCH_SIZE = 128;
     private final ArticleMapper articles;
     private final ObjectMapper json;
 
@@ -35,14 +37,26 @@ public class ArticleRevisionServiceImpl implements ArticleRevisionService {
         catch (JsonProcessingException e) { throw new IllegalStateException("文章版本序列化失败", e); }
         Db.updateBySql("INSERT INTO article_revision(article_id,edit_version,editor_id,title,payload) VALUES(?,?,?,?,?)",
                 article.getId(), version, SecurityUtils.getUserId(), article.getTitle(), payload);
-        Db.deleteBySql("DELETE FROM article_revision WHERE article_id=? AND id NOT IN "
-                + "(SELECT id FROM (SELECT id FROM article_revision WHERE article_id=? ORDER BY edit_version DESC LIMIT 30) retained)", article.getId(), article.getId());
+        pruneHistory(article.getId());
+    }
+
+    /** 调用方持有文章锁。分批读取待清理的主键，再逐条按主键删除，避免范围扫描影响相邻文章。 */
+    private void pruneHistory(long articleId) {
+        List<Long> expired;
+        do {
+            expired = Db.selectListBySql("SELECT id FROM article_revision WHERE article_id=? "
+                            + "ORDER BY edit_version DESC LIMIT ? OFFSET ?", articleId, PRUNE_BATCH_SIZE, HISTORY_LIMIT)
+                    .stream().map(row -> row.getLong("id")).toList();
+            for (Long id : expired) {
+                Db.deleteById("article_revision", "id", id);
+            }
+        } while (expired.size() == PRUNE_BATCH_SIZE);
     }
 
     @Override
     public List<ArticleRevisionVO.Summary> list(long articleId) {
         requireEditor(articleId);
-        return Db.selectListBySql("SELECT id,edit_version,title,created_at FROM article_revision WHERE article_id=? ORDER BY edit_version DESC LIMIT 30", articleId)
+        return Db.selectListBySql("SELECT id,edit_version,title,created_at FROM article_revision WHERE article_id=? ORDER BY edit_version DESC LIMIT ?", articleId, HISTORY_LIMIT)
                 .stream().map(row -> new ArticleRevisionVO.Summary(row.getLong("id"), row.getLong("edit_version"), row.getString("title"), row.getString("created_at"))).toList();
     }
 

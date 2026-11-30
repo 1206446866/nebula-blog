@@ -7,6 +7,7 @@ import com.nebula.article.dto.UpdateArticleDto;
 import com.nebula.article.entity.Article;
 import com.nebula.article.mapper.ArticleMapper;
 import com.nebula.article.service.ArticleCatalogReferences;
+import com.nebula.article.service.ArticleRevisionService;
 import com.nebula.article.service.ArticleService;
 import com.nebula.auth.AuthUserBuilder;
 import com.nebula.category.dto.UpdateCategoryDTO;
@@ -60,6 +61,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.LongStream;
 
 import static com.nebula.article.entity.table.ArticleTableDef.ARTICLE;
 import static com.nebula.common.constant.redisKey.ArticleRedisKey.*;
@@ -83,6 +85,7 @@ class AdminManagementConcurrencyIntegrationTest extends JwtIntegrationTestSuppor
     @Autowired PermissionMapper permissions;
     @Autowired RolePermissionMapper rolePermissions;
     @Autowired ArticleService articleService;
+    @Autowired ArticleRevisionService revisions;
     @Autowired CommentService commentService;
     @Autowired CategoryService categoryService;
     @Autowired TagService tagService;
@@ -435,7 +438,125 @@ class AdminManagementConcurrencyIntegrationTest extends JwtIntegrationTestSuppor
         }
     }
 
-    /** 为不同文章生成同一分类的有效编辑请求。 */
+    @Test void pruningOldRevisionsDoesNotWaitForAnotherArticlesRevisionLock() throws Exception {
+        var category = category();
+        var neighbor = article();
+        var target = article();
+        Db.insertBySql("INSERT INTO article_revision(article_id,edit_version,editor_id,title,payload) VALUES(?,0,?,?,?)",
+                neighbor.getId(), root.getId(), marker, "{}");
+        // 让待清理记录超过单批上限，验证第二批同样无需等待相邻文章。
+        seedRevisions(target, 160);
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        releases.add(release);
+        var holder = start("neighbor-revision", () -> transaction.execute(status -> {
+            assertNotNull(Db.selectOneBySql("SELECT id FROM article_revision WHERE article_id=? AND edit_version=0 FOR UPDATE",
+                    neighbor.getId()));
+            holdTransaction(locked, release);
+            return true;
+        }));
+        try {
+            assertTrue(locked.await(5, TimeUnit.SECONDS));
+            var edit = editInCategory(target, category).setExpectedEditVersion(160L);
+            assertTrue(start("prune-target", () -> articleService.updateArticle(edit)).get(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+        }
+        assertTrue(holder.get(5, TimeUnit.SECONDS));
+        assertEquals(LongStream.rangeClosed(132, 161).boxed().toList(), revisionVersions(target.getId()));
+        assertNotNull(Db.selectOneBySql("SELECT id FROM article_revision WHERE article_id=? AND edit_version=0", neighbor.getId()));
+    }
+
+    @Test void overlappingEditsKeepLatestThirtyRevisionsAndRepeatedCaptureKeepsTheSameHistory() throws Exception {
+        var category = category();
+        var target = article();
+        seedRevisions(target, 29);
+        var saved = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var secondStarted = new CountDownLatch(1);
+        releases.add(release);
+        var firstEdit = editInCategory(target, category).setExpectedEditVersion(29L);
+        var secondEdit = editInCategory(target, category).setExpectedEditVersion(30L).setContent("第二次保存的正文");
+        var first = start("first-revision-save", () -> transaction.execute(status -> {
+            assertTrue(articleService.updateArticle(firstEdit));
+            holdTransaction(saved, release);
+            return true;
+        }));
+        try {
+            assertTrue(saved.await(5, TimeUnit.SECONDS));
+            var second = start("second-revision-save", () -> {
+                secondStarted.countDown();
+                return articleService.updateArticle(secondEdit);
+            });
+            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> second.get(200, TimeUnit.MILLISECONDS));
+            release.countDown();
+            assertTrue(first.get(5, TimeUnit.SECONDS));
+            assertTrue(second.get(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+        }
+        var expected = LongStream.rangeClosed(2, 31).boxed().toList();
+        assertEquals(expected, revisionVersions(target.getId()));
+        asRoot(() -> transaction.execute(status -> {
+            var current = articles.selectOneByQuery(QueryWrapper.create().where(ARTICLE.ID.eq(target.getId())).forUpdate());
+            assertEquals(31L, current.getEditVersion());
+            revisions.capture(current);
+            revisions.capture(current);
+            return null;
+        }));
+        assertEquals(expected, revisionVersions(target.getId()));
+    }
+
+    @Test void deletingAnArticleWaitsForTheConcurrentSaveAndRemovesItsRevisions() throws Exception {
+        var category = category();
+        var target = article();
+        seedRevisions(target, 29);
+        var saved = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var deleteStarted = new CountDownLatch(1);
+        releases.add(release);
+        var edit = editInCategory(target, category).setExpectedEditVersion(29L);
+        var editing = start("revision-before-delete", () -> transaction.execute(status -> {
+            assertTrue(articleService.updateArticle(edit));
+            assertEquals(LongStream.rangeClosed(1, 30).boxed().toList(), revisionVersions(target.getId()));
+            holdTransaction(saved, release);
+            return true;
+        }));
+        try {
+            assertTrue(saved.await(5, TimeUnit.SECONDS));
+            var deleting = start("delete-after-revision", () -> {
+                deleteStarted.countDown();
+                return articleService.delete(target.getId());
+            });
+            assertTrue(deleteStarted.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> deleting.get(200, TimeUnit.MILLISECONDS));
+            release.countDown();
+            assertTrue(editing.get(5, TimeUnit.SECONDS));
+            assertTrue(deleting.get(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+        }
+        assertNull(articles.selectOneById(target.getId()));
+        assertTrue(revisionVersions(target.getId()).isEmpty());
+    }
+
+    /** 预置连续的历史版本和文章当前版本。 */
+    private void seedRevisions(Article article, int latest) {
+        for (int version = 0; version <= latest; version++) {
+            Db.insertBySql("INSERT INTO article_revision(article_id,edit_version,editor_id,title,payload) VALUES(?,?,?,?,?)",
+                    article.getId(), version, root.getId(), marker, "{}");
+        }
+        articles.update(Article.create().setId(article.getId()).setEditVersion((long) latest));
+    }
+
+    /** 读取实际保留的版本号，包含任何超出保留上限的记录。 */
+    private List<Long> revisionVersions(long articleId) {
+        return Db.selectListBySql("SELECT edit_version FROM article_revision WHERE article_id=? ORDER BY edit_version",
+                articleId).stream().map(row -> row.getLong("edit_version")).toList();
+    }
+
+    /** 为指定文章和分类生成有效的编辑请求。 */
     private UpdateArticleDto editInCategory(Article article, Category category) {
         return UpdateArticleDto.create().setId(article.getId()).setExpectedEditVersion(0L)
                 .setTitle(marker).setContent("并发编辑后的正文").setCategoryId(category.getId()).setTagIds(List.of());
