@@ -9,13 +9,13 @@ import java.util.List;
 
 import static com.nebula.common.exception.code.ManagementErrorCode.*;
 
-/** Catalog row locks serialize article bindings with catalog deletion. */
+/** 文章关联目录时，锁定对应记录以协调并发变更。 */
 @Component
 public class ArticleCatalogReferences {
-    /** 校验并锁定有效分类，使文章绑定与分类删除使用同一把行锁。 */
+    /** 在文章事务内共享锁定有效分类，允许并行绑定，并与分类更新、删除的排他锁协调。 */
     public void lockCategory(Long categoryId) {
         if (categoryId == null || categoryId < 1 || Db.selectOneBySql(
-                "SELECT id FROM category WHERE id=? AND deleted=0 FOR UPDATE", categoryId) == null) {
+                "SELECT id FROM category WHERE id=? AND deleted=0 FOR SHARE", categoryId) == null) {
             throw new BusinessException(CATEGORY_INVALID);
         }
     }

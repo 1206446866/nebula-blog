@@ -9,6 +9,7 @@ import com.nebula.article.mapper.ArticleMapper;
 import com.nebula.article.service.ArticleCatalogReferences;
 import com.nebula.article.service.ArticleService;
 import com.nebula.auth.AuthUserBuilder;
+import com.nebula.category.dto.UpdateCategoryDTO;
 import com.nebula.category.entity.Category;
 import com.nebula.category.mapper.CategoryMapper;
 import com.nebula.category.service.CategoryService;
@@ -42,6 +43,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.apache.ibatis.exceptions.PersistenceException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -53,6 +55,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -358,6 +361,94 @@ class AdminManagementConcurrencyIntegrationTest extends JwtIntegrationTestSuppor
         assertInstanceOf(BusinessException.class, failure.getCause());
         assertEquals(409, ((BusinessException) failure.getCause()).getHttpStatus());
         assertNotNull(categories.selectOneById(category.getId())); assertNotNull(tags.selectOneById(tag.getId()));
+    }
+
+    @Test void differentArticlesCanBindTheSameCategoryWhileAnEditIsUncommitted() throws Exception {
+        var category = category();
+        var firstEdit = editInCategory(article(), category);
+        var secondEdit = editInCategory(article(), category);
+        var categoryLocked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        releases.add(release);
+        var firstLock = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            var result = invocation.callRealMethod();
+            if (Thread.currentThread().getName().startsWith("first-category-edit") && firstLock.getAndSet(false)) {
+                pause(categoryLocked, release);
+            }
+            return result;
+        }).when(references).lockCategory(category.getId());
+        var first = start("first-category-edit", () -> articleService.updateArticle(firstEdit));
+        try {
+            assertTrue(categoryLocked.await(5, TimeUnit.SECONDS));
+            var second = start("parallel-category-edit", () -> articleService.updateArticle(secondEdit));
+            assertTrue(second.get(5, TimeUnit.SECONDS));
+            // 第一笔仍未提交，分类修改或删除所需的排他锁此时应立即被拒绝。
+            var conflict = assertThrows(PersistenceException.class, () -> transaction.execute(status -> Db.selectOneBySql(
+                    "SELECT id FROM category WHERE id=? FOR UPDATE NOWAIT", category.getId())));
+            assertEquals(3572, assertInstanceOf(SQLException.class, conflict.getCause()).getErrorCode());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(first.get(5, TimeUnit.SECONDS));
+        assertTrue(asRoot(() -> categoryService.updateCategory(UpdateCategoryDTO.create()
+                .setId(category.getId()).setName(marker + "更新"))));
+        assertEquals(marker + "更新", categories.selectOneById(category.getId()).getName());
+        assertEquals(2L, Db.selectOneBySql("SELECT COUNT(*) AS total FROM article_category WHERE category_id=?",
+                category.getId()).getLong("total"));
+    }
+
+    @Test void categoryDeletionCommittedAfterEditorsSnapshotRejectsAnEdit() throws Exception {
+        var category = category();
+        var target = article();
+        var edit = editInCategory(target, category);
+        var deleted = new CountDownLatch(1);
+        var snapshotRead = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        releases.add(release);
+        var deleting = start("category-delete", () -> transaction.execute(status -> {
+            assertTrue(categoryService.deleteCategory(category.getId()));
+            holdTransaction(deleted, release);
+            return true;
+        }));
+        try {
+            assertTrue(deleted.await(5, TimeUnit.SECONDS));
+            var repeatableRead = new TransactionTemplate(Objects.requireNonNull(transaction.getTransactionManager()));
+            repeatableRead.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+            var editing = start("category-edit", () -> repeatableRead.execute(status -> {
+                // 旧快照里分类仍然可见，真正绑定必须按加锁后的当前状态来判断。
+                assertNotNull(categories.selectOneById(category.getId()));
+                snapshotRead.countDown();
+                return articleService.updateArticle(edit);
+            }));
+            assertTrue(snapshotRead.await(5, TimeUnit.SECONDS));
+            release.countDown();
+            assertTrue(deleting.get(5, TimeUnit.SECONDS));
+            var failure = assertThrows(ExecutionException.class, () -> editing.get(5, TimeUnit.SECONDS));
+            var rejection = assertInstanceOf(BusinessException.class, failure.getCause());
+            assertEquals(com.nebula.common.exception.code.ManagementErrorCode.CATEGORY_INVALID.getCode(), rejection.getCode());
+            assertEquals(target.getContent(), articles.selectOneById(target.getId()).getContent());
+            assertEquals(0L, Db.selectOneBySql("SELECT COUNT(*) AS total FROM article_category WHERE category_id=?",
+                    category.getId()).getLong("total"));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /** 为不同文章生成同一分类的有效编辑请求。 */
+    private UpdateArticleDto editInCategory(Article article, Category category) {
+        return UpdateArticleDto.create().setId(article.getId()).setExpectedEditVersion(0L)
+                .setTitle(marker).setContent("并发编辑后的正文").setCategoryId(category.getId()).setTagIds(List.of());
+    }
+
+    /** 显式保持事务未提交，直到并发用例完成观察。 */
+    private void holdTransaction(CountDownLatch reached, CountDownLatch release) {
+        try {
+            pause(reached, release);
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("等待事务提交时被中断", failure);
+        }
     }
 
     @ParameterizedTest @ValueSource(ints = {0, 1})
